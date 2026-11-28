@@ -29,7 +29,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
 
-from .bid import DEFAULT_COSTS_PATH, apply_to_rows, is_electric, load_costs, transport_cost
+from .bid import DEFAULT_COSTS_PATH, apply_to_rows, is_electric, is_hybrid, load_costs, transport_cost
 from .normalize import parse_money
 from .inspection import render_html
 from . import agent_auto, cargurus, csvcache, fb_market, flip, followup, liquidity, notes_bg, resale, vin_features
@@ -48,8 +48,8 @@ SHOW_ROWS = 600                              # в окне — первые 600 
 GROUPS = ("popular", "ev", "truck", "other")
 # Версия закладки (как LA_VERSION в tools/bookmarklet/save_auction_page.js): файлы старой закладки окно помечает.
 BOOKMARKLET_VERSION = "2026-10-07.1"
-EXTENSION_VERSION = "2.33"
-PROGRAM_VERSION = "2026-11-26.1"       # видно в окне; новая версия при запуске закрывает запущенную старую            # tools/kbb_extension/manifest.json — окно просит обновить старое
+EXTENSION_VERSION = "2.34"
+PROGRAM_VERSION = "2026-11-28.1"       # видно в окне; новая версия при запуске закрывает запущенную старую            # tools/kbb_extension/manifest.json — окно просит обновить старое
 LOGGER_STATUS: dict = {}              # запись торгов (расширение 2.20+): шаг, счётчики, файл итогов
 LOGGER_FILE = re.compile(r"^auction_all_\d{4}-\d\d-\d\d_\d{4}\.csv$")
 KBB_WEEK_PATH = DATA_DIR / "kbb_week.json"        # «KBB на неделю»: у каких машин KBB уже спрашивали и сколько раз
@@ -418,6 +418,15 @@ def find_pages(folders: list[Path], hours: float) -> list[Path]:
 
 
 # ---------------------------------------------------------------- отбор и расчёт
+
+def looks_like_vin(text: str) -> str:
+    """Поле «Машина или VIN»: VIN целиком (17 знаков) или его хвост 6–16 знаков, где не меньше 5 цифр (у моделей так не бывает:
+    RAV4, 4Runner, ES350, CX-5). С пробелом внутри — это поиск по машине («camry 2015»). '' — не VIN."""
+    t = str(text or "").strip().upper()
+    if not re.fullmatch(r"[A-HJ-NPR-Z0-9]{6,17}", t):
+        return ""
+    return t if len(t) == 17 or sum(c.isdigit() for c in t) >= 5 else ""
+
 
 def matches(row: dict[str, str], query: str, year_from: int | None, year_to: int | None, max_miles: int | None) -> bool:
     text = " ".join(row.get(k, "") for k in ("year", "make", "model", "trim")).lower().replace("-", " ")
@@ -1576,11 +1585,28 @@ def carfax_auto_summary(rows: list[dict], costs: dict) -> dict:
             "why": why, "note": note}
 
 
+_SLOW_BUSY: set = set()
+
+
 def cached(name: str, ttl: float, make):
     """Значение не старше ttl секунд: «KBB на неделю» и «уровень победителей» не пересчитываются при каждом обновлении окна
-    (пока идёт KBB-автопилот, окно обновляется каждые несколько секунд)."""
+    (пока идёт KBB-автопилот, окно обновляется каждые несколько секунд). Устарело — окно сразу получает прежнее значение,
+    новое считается в фоне: раньше нажатие кнопки (например «💰 Мои ставки») иногда ждало пересчёта сводок 3–5 с."""
     hit = _SLOW_CACHE.get(name)
     if hit and time.time() - hit[0] < ttl:
+        return hit[1]
+    if hit:
+        if name not in _SLOW_BUSY:
+            _SLOW_BUSY.add(name)
+
+            def work() -> None:
+                try:
+                    _SLOW_CACHE[name] = (time.time(), make())
+                except Exception:  # файл пишется / занят — посчитается в следующий раз
+                    pass
+                finally:
+                    _SLOW_BUSY.discard(name)
+            threading.Thread(target=work, daemon=True).start()
         return hit[1]
     value = make()
     _SLOW_CACHE[name] = (time.time(), value)
@@ -1729,14 +1755,27 @@ def list_tier(row: dict[str, str]) -> int:
     return 0 if rank <= 0.5 else 1
 
 
+PROFIT_STEP = 250              # при прибыли в пределах одного шага выше — машина с лучшим Carfax
+
+
+def carfax_rank(row: dict) -> int:
+    """Оценка Carfax для порядка списка; без отчёта — «средняя» (carfax.NEUTRAL)."""
+    try:
+        return int(row.get("carfax_score") or "")
+    except ValueError:
+        return carfax.NEUTRAL
+
+
 def list_order(row: dict[str, str]) -> tuple:
-    """Порядок «по выгоде»: внутри части — строго по колонке «Прибыль по средней» (сверху — самая большая), одним
-    списком, без деления на «с настоящим KBB» и «с прикидкой»: раньше список шёл двумя кусками, каждый — сверху вниз."""
+    """Порядок «по выгоде»: внутри части — по колонке «Прибыль по средней» (сверху — самая большая), одним списком,
+    без деления на «с настоящим KBB» и «с прикидкой». При прибыли в одном шаге ($250) выше — машина с лучшим Carfax
+    (A — чистая история): её проще продать, и при той же прибыли она лучше."""
     try:
         profit = float(row.get("calc_profit_market_usd") or "")
     except ValueError:
         profit = None
-    return (GROUPS.index(row.get("group") or "other"), list_tier(row), profit is None, -(profit or 0.0), -expected_gain(row))
+    return (GROUPS.index(row.get("group") or "other"), list_tier(row), profit is None, -((profit or 0.0) // PROFIT_STEP),
+            -carfax_rank(row), -(profit or 0.0), -expected_gain(row))
 
 
 def expected_gain(row: dict[str, str]) -> float:
@@ -1793,7 +1832,7 @@ COLUMNS = ("auction", "location", "lot_number", "year", "make", "model", "trim",
            "kbb_private_party_usd", "kbb_estimate_usd", "kbb_estimate_source", "market_estimate_usd", "calc_max_bid_usd", "calc_profit_usd", "calc_win_chance_pct", "calc_verdict",
            "sale_estimate_usd", "calc_profit_market_usd", "calc_profit_items", "auction_result", "auction_result_price", "condition_grade", "cr_url", "photo_main_url",
            "sale_date", "lot_url", "vin", "my_proxy_usd", "lot_status", "no_photos", "inspect", "calc_max_bid_if_defect_usd", "calc_bid_goal_usd", "calc_goal_pct", "defects", "source_file", "calc_breakdown", "needs_review",
-           "auction_notes", "site_notes", "odometer_brand", "auction_light", "favorite", "favorite_known", "favorite_removed", "rejected", "window_note", "carfax", "carfax_url", "carfax_flags", "carfax_pdf", "carfax_check", "carfax_saved", "carfax_service", "carfax_service_warn", "carfax_checks", "carfax_checks_bad", "fb_median_usd", "fb_n", "fb_note", "cg_median_usd", "cg_imv_usd", "cg_n", "cg_days", "cg_note", "cg_links", "fb_links", "liq", "liq_note", "mmr_manual", "mmr_adjusted_usd", "mmr_est_usd", "mmr_est_n", "mmr_est_note", "flip_mmr_usd", "flip_ceiling_usd", "flip_profit_usd", "flip_note", "inspect_manual", "phone_rating", "phone_take",
+           "auction_notes", "site_notes", "odometer_brand", "auction_light", "favorite", "favorite_known", "favorite_removed", "rejected", "window_note", "carfax", "carfax_url", "carfax_flags", "carfax_pdf", "carfax_check", "carfax_saved", "carfax_copy", "carfax_score", "carfax_grade", "carfax_score_why", "carfax_service", "carfax_service_warn", "carfax_checks", "carfax_checks_bad", "fb_median_usd", "fb_n", "fb_note", "cg_median_usd", "cg_imv_usd", "cg_n", "cg_days", "cg_note", "cg_links", "fb_links", "liq", "liq_note", "mmr_manual", "mmr_adjusted_usd", "mmr_est_usd", "mmr_est_n", "mmr_est_note", "flip_mmr_usd", "flip_ceiling_usd", "flip_profit_usd", "flip_note", "inspect_manual", "phone_rating", "phone_take",
            "returned", "returned_price", "returned_times", "high_miles_value", "kbb_prelim_usd", "kbb_prelim_pct", "market_share", "my_bid_share", "share_base", "my_bid_win_pct",
            "photo_wait", "photo_arrived", "owners", "owners_note", "accidents", "accidents_note", "voice_notes", "today_done", "all_in", "phone_smog", "phone_camera")
 
@@ -1818,10 +1857,12 @@ def make_handler(folders: list[Path], costs_path: Path, cache: PageCache):
         def log_message(self, *_args) -> None:  # тихо
             pass
 
-        def _send(self, body: bytes, kind: str = "application/json; charset=utf-8", status: int = 200) -> None:
+        def _send(self, body: bytes, kind: str = "application/json; charset=utf-8", status: int = 200, headers: dict | None = None) -> None:
             self.send_response(status)
             self.send_header("Content-Type", kind)
             self.send_header("Cache-Control", "no-store")
+            for k, v in (headers or {}).items():
+                self.send_header(k, v)
             self.end_headers()
             self.wfile.write(body)
 
@@ -1846,7 +1887,7 @@ def make_handler(folders: list[Path], costs_path: Path, cache: PageCache):
             elif url.path == "/api/rows":
                 # Поиск по VIN (целиком или хвост от 6 символов): машина видна, какие бы фильтры ни стояли —
                 # любая площадка и вкладка, прошедшие торги, убранные из избранного, страницы за неделю.
-                vin_q = re.sub(r"[^A-Z0-9]", "", q.get("vin", "").upper())
+                vin_q = re.sub(r"[^A-Z0-9]", "", q.get("vin", "").upper()) or looks_like_vin(q.get("q", ""))   # одно поле «Машина или VIN»
                 if len(vin_q) >= 6:
                     q = {"hours": "168", "passed": "1", "removed_any": "1"}
                     pages = find_pages(folders, 168)
@@ -1872,6 +1913,8 @@ def make_handler(folders: list[Path], costs_path: Path, cache: PageCache):
                 if chosen:
                     rows = [r for r in rows if any(str(r.get("make", "")).lower() == MODEL_BUTTONS[m][0]
                                                    and re.search(MODEL_BUTTONS[m][1], f"{r.get('model', '')} {r.get('trim', '')}", re.I) for m in chosen)]
+                if q.get("hybrid") == "1":         # «🔋 Гибриды»: только гибриды и plug-in (вместе с кнопками моделей — Camry Hybrid и т.п.)
+                    rows = [r for r in rows if is_hybrid(r)]
                 nophoto_total = sum(1 for r in rows if r.get("no_photos") == "да" and not r.get("passed"))
                 bids_total = sum(1 for r in rows if r.get("my_proxy_usd") and not r.get("passed"))
                 if q.get("bids") == "1":         # «💰 Мои ставки»: машины с вашей ставкой, сверху — самая прибыльная при ней
@@ -1942,7 +1985,7 @@ def make_handler(folders: list[Path], costs_path: Path, cache: PageCache):
                 all_rows = rows
                 hidden_total = 0          # список пуст, а машины на торгах есть — значит, всё спрятали фильтры окна
                 if not total and not vin_q:
-                    hidden_total = sum(1 for r in search_rows(pages, cache, load_costs(costs_path), "", max_bid=15000)
+                    hidden_total = sum(1 for r in search_rows(pages, cache, load_costs(costs_path), "")
                                        if not r.get("passed") and not r.get("rejected") and not r.get("favorite_removed"))
                 # Сортировка из окна: по средней цене покупки на аукционе (↑ / ↓); машины без неё — в конце.
                 # …или по прибыли при покупке по средней цене (сверху — самая большая), одним списком, без деления по вердиктам.
@@ -1953,6 +1996,14 @@ def make_handler(folders: list[Path], costs_path: Path, cache: PageCache):
                         found = re.match(r"^\s*([A-Z]{1,2})\s*/\s*(\d+)", str(r.get("lot_number", "")))
                         return (r.get("place", ""), found.group(1) if found else "~", int(found.group(2)) if found else 10**6)
                     rows = sorted(rows, key=lane_key)
+                elif q.get("sort") == "carfax" and q.get("bids") != "1":   # «⭐ Carfax»: сверху — лучшая история, без отчёта — ниже
+                    def cfx_key(r: dict) -> tuple:
+                        try:
+                            profit = float(r.get("calc_profit_market_usd") or "")
+                        except ValueError:
+                            profit = -1e9
+                        return (not r.get("carfax_score"), -carfax_rank(r), -profit)
+                    rows = sorted(rows, key=cfx_key)
                 elif q.get("sort") in sorts and q.get("bids") != "1":   # «Мои ставки» — всегда по прибыли при ставке
                     field, sign = sorts[q["sort"]]
 
@@ -2048,6 +2099,15 @@ def make_handler(folders: list[Path], costs_path: Path, cache: PageCache):
                     self._send(body.encode("utf-8"), "text/html; charset=utf-8")
                 else:
                     self._send("Отчёта Carfax по этому VIN в программе нет.".encode("utf-8"), "text/plain; charset=utf-8", status=404)
+            elif url.path.startswith("/carfax/") and url.path.endswith("/copy"):    # копия отчёта с Carfax Online — без входа на сайт
+                vin = url.path[len("/carfax/"):-len("/copy")].upper()
+                body = carfax.copy_html(vin) if carfax.VIN_RE.fullmatch(vin) else ""
+                if body:   # чужая страница с нашего адреса: никаких скриптов (CSP), только картинки и стили изнутри
+                    self._send(body.encode("utf-8"), "text/html; charset=utf-8", headers={
+                        "Content-Security-Policy": "default-src 'none'; img-src data:; style-src 'unsafe-inline' data:; font-src data:; media-src data:; frame-src data:"})
+                else:
+                    self._send("Копии этого отчёта нет: она сохраняется с версии 2026-11-28 (расширение 2.34), когда отчёт открывается на Carfax Online.".encode("utf-8"),
+                               "text/plain; charset=utf-8", status=404)
             elif url.path.startswith("/carfax/") and url.path.endswith(".pdf"):     # PDF Carfax из окна («PDF ↗»)
                 vin = url.path[len("/carfax/"):-len(".pdf")].upper()
                 path = carfax.PDF_DIR / f"{vin}.pdf"
@@ -2062,6 +2122,19 @@ def make_handler(folders: list[Path], costs_path: Path, cache: PageCache):
                 followup.mark_viewed()                 # открыли — «новое» в окне гаснет
                 _SLOW_CACHE.pop("followup", None)
                 self._send(body.encode("utf-8"), "text/html; charset=utf-8")
+            elif url.path == "/carfax_stats":          # Carfax × итоги торгов: влияет ли история на цену продажи
+                search_rows(find_pages(folders, 168), cache, load_costs(costs_path), "")    # свежие итоги — в базу
+                joined = carfax.results_join(results.load_history(shared=True), analytics.load_kbb_log(shared=True))
+                self._send(carfax.stats_page(joined, len(carfax.load())).encode("utf-8"), "text/html; charset=utf-8")
+            elif url.path == "/mmr":                   # «≈ MMR» у машины: по каким машинам посчитано + «Открыть Manheim MMR»
+                vin_q = re.sub(r"[^A-Z0-9]", "", q.get("vin", "").upper())
+                found = vin_rows(vin_q, folders, cache, load_costs(costs_path)) if len(vin_q) == 17 else []
+                row = next((r for r in found if str(r.get("vin", "")).upper() == vin_q), None)
+                if not row:
+                    self._send("Машины с таким VIN нет в сохранённых страницах.".encode("utf-8"), "text/plain; charset=utf-8", status=404)
+                    return
+                cfg = flip.config(load_costs(costs_path))
+                self._send(flip.mmr_page(row, flip.index(flip.load_obs()), int(cfg["min_comps"])).encode("utf-8"), "text/html; charset=utf-8")
             elif url.path == "/flip":                  # «🔁 Опт на Manheim»: есть ли смысл покупать на CarMax и сдавать на Manheim
                 costs_now = load_costs(costs_path)
                 flip.refresh_obs(folders, days=int(flip.config(costs_now)["obs_days"]))
@@ -2391,6 +2464,22 @@ def make_handler(folders: list[Path], costs_path: Path, cache: PageCache):
                 elif state == "done" or data.get("signed_in"):   # отчёт открылся / вы вошли на Carfax Online
                     set_carfax_login(False)
                 self._send(b'{"ok":true}')
+                return
+            if urlparse(self.path).path == "/api/carfax_copy":    # расширение 2.34: страница отчёта Carfax Online целиком (MHTML)
+                if self.headers.get("X-LA") != "1":
+                    self._send(b"{}", status=403)
+                    return
+                length = int(self.headers.get("Content-Length") or 0)
+                if length > 60 * 1024 * 1024:
+                    self._send(b'{"ok":false,"error":"too big"}', status=413)
+                    return
+                data = json.loads(self.rfile.read(length) or b"{}")
+                vin = str(data.get("vin") or "").strip().upper()
+                ok = carfax.save_copy(vin, str(data.get("mhtml") or "").encode("utf-8", "replace"))
+                if ok:              # PDF — в фоне: data/carfax/<VIN>.pdf и «Загрузки/Lot Analyzer/Carfax»
+                    archive = next((f for f in folders if f.name == ARCHIVE_NAME), None)
+                    carfax.pdf_later(vin, archive / "Carfax" if archive else None)
+                self._send(json.dumps({"ok": ok}).encode("utf-8"))
                 return
             if urlparse(self.path).path == "/api/carfax_pdf":     # расширение: PDF Carfax, заказанного кнопкой «📄 Carfax»
                 if self.headers.get("X-LA") != "1":
@@ -2881,7 +2970,7 @@ tr.flash td{background:rgba(232,168,0,.18);transition:background 1s}.pv{display:
 form.top{gap:8px}form.top input{padding:7px 8px;min-width:0}form.top .w-q{width:130px}form.top .w-y{width:58px}form.top .w-n{width:78px}form.top .w-vin{width:175px;font-variant-numeric:tabular-nums;text-transform:uppercase}form.top .brk{flex-basis:100%;height:0}
 .modelbtns{display:flex;flex-wrap:wrap;gap:6px;align-self:end}.modelbtns button{font-weight:700;padding:8px 12px;background:var(--bg);color:var(--acc);border:2px solid var(--acc)}.modelbtns button.on{background:var(--acc);color:#fff}
 input#q{min-width:240px}button,a.btn{font:inherit;padding:8px 14px;border-radius:8px;border:1px solid var(--acc);background:var(--acc);color:#fff;cursor:pointer;text-decoration:none;display:inline-block}
-a.btn.sec,button.btn.sec{background:transparent;color:var(--acc)}button.btn.bad{border-color:var(--bad);color:var(--bad)}div.remarks{font-size:12px;margin-top:3px;max-width:420px}div.remarks mark{background:#f6d5d5;color:inherit;padding:0 2px;border-radius:3px}th.sorth{cursor:pointer;text-decoration:underline dotted}.sortbar{display:inline-flex;flex-wrap:wrap;gap:6px;align-items:center;margin-left:12px}#notesstate.bad{color:var(--bad)}.links{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+a.btn.sec,button.btn.sec{background:transparent;color:var(--acc)}button.btn.bad{border-color:var(--bad);color:var(--bad)}button.wait{opacity:.6;cursor:progress}a.mmrlink{color:var(--acc);text-decoration:underline dotted}body.busy #rows{opacity:.55;transition:opacity .12s}div.remarks{font-size:12px;margin-top:3px;max-width:420px}div.remarks mark{background:#f6d5d5;color:inherit;padding:0 2px;border-radius:3px}th.sorth{cursor:pointer;text-decoration:underline dotted}.sortbar{display:inline-flex;flex-wrap:wrap;gap:6px;align-items:center;margin-left:12px}#notesstate.bad{color:var(--bad)}.links{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
 table{width:100%;border-collapse:collapse;font-size:13px}th,td{padding:6px 4px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
 th{position:sticky;top:0;z-index:3;background:var(--card);font-weight:600;box-shadow:0 1px 0 var(--line)}td.num{text-align:right;white-space:nowrap}.wrap{overflow:auto;max-height:calc(100vh - 24px);overscroll-behavior:contain}
 .v-ok{background:var(--okbg);color:var(--ok)}.v-bad{background:var(--badbg);color:var(--bad)}.v-mid{background:var(--midbg);color:var(--mid)}
@@ -2936,19 +3025,17 @@ details.calc td{padding:2px 4px;border-bottom:1px dotted var(--line);white-space
 <div class="muted">Одна машина — все аукционы. Файлы из закладки «💾 Сохранить для анализа» подхватываются сами.</div>
 <div id="cflogin" class="cflogin" hidden></div><div id="progerr" class="cflogin" hidden></div>
 <div class="card"><form id="f" class="top" onsubmit="event.preventDefault();refresh();loadLinks()">
-<label>Машина<input id="q" class="w-q" placeholder="Honda Civic" autofocus></label>
+<label title="Марка и модель («Honda Civic», «camry») — или VIN: целиком или последние 6+ знаков. VIN ищется сразу, как вставили, какие бы фильтры ни стояли; остальное — Enter">Машина или VIN<input id="q" class="w-q" placeholder="Honda Civic или VIN" autofocus autocomplete="off" spellcheck="false"></label>
 <span id="modelbtns" class="modelbtns"></span>
-<label title="Вставьте VIN (целиком или последние 6+ символов) — машина появится сразу, какие бы фильтры ни стояли">VIN<input id="vin" class="w-vin" placeholder="вставьте VIN" autocomplete="off" spellcheck="false"></label>
 <label>Год от<input id="y1" class="w-y" inputmode="numeric" placeholder="2013"></label><label>до<input id="y2" class="w-y" inputmode="numeric" placeholder="2016"></label>
 <label>Пробег до<input id="miles" class="w-n" inputmode="numeric" placeholder="150000"></label>
 <label title="KBB Private Party (ZIP 92620, Good) для машин, у которых KBB нет">KBB, $<input id="kbb" class="w-n" inputmode="numeric" placeholder="10000"></label>
-<label>Потолок до, $<input id="maxbid" class="w-n" inputmode="numeric" value="15000" title="Машины с потолком выше — не показывать. Пусто — без ограничения"></label>
+<label>Потолок до, $<input id="maxbid" class="w-n" inputmode="numeric" placeholder="любой" title="Машины с потолком выше — не показывать. Пусто — без ограничения"></label>
 <label title="Только машины без фотографий (CarMax: «Check back for images»): на них меньше конкурентов — смотреть самому на месте">Без фото<input id="nophoto" type="checkbox" style="min-width:auto;width:20px;height:20px" onchange="refresh()"></label>
-<label title="Раскрыть у всех машин, из каких сумм сложилась прибыль при покупке по средней цене">Расчёт прибыли<input id="showcalc" type="checkbox" style="min-width:auto;width:20px;height:20px" onchange="try{localStorage.setItem('showcalc',this.checked?'1':'')}catch(e){};refresh()"></label>
 <label title="Страницы аукционов за 7 дней остаются, пока торги их машин впереди: машина уходит вечером дня своих торгов. Это число — для итогов без даты и страниц KBB">Файлы, ч<input id="hours" class="w-y" inputmode="numeric" value="24"></label>
 <button>Показать</button><span class="brk"></span>
 <button type="button" onclick="kbbTop()" title="Откроет kbb.com и сам получит KBB Private Party для лучших машин без KBB во всех вкладках: 15 популярных, по 5 электромобилей, пикапов и остальных">KBB: 15 + 5 + 5 + 5 лучших</button><button type="button" onclick="photosRun()" title="У машин CarMax «без фото» вкладка CarMax в фоне сама по очереди откроет карточки лотов (список CarMax пишет «Check back for images» дольше, чем на карточке уже есть фото): фото появились — отметка «нет фото» снимается. Не открывшиеся карточки — перепроверка в конце. Сама — после «Собрать аукцион…» и каждые 3 часа с 8 до 20. Около 5–10 секунд на машину, вкладка закроется сама; ход — в строке под кнопками">📷 Проверить фото</button> <button type="button" onclick="ownersRun()" title="Владельцы из AutoCheck для машин CarMax, что сейчас в списке (с вашими фильтрами — например «Мои ставки»), у которых их ещё не знаем; без фильтров — для лучших машин. Расширение открывает отчёты на фоновой вкладке CarMax, вкладка закроется сама">👤 Владельцы (AutoCheck)</button><button type="button" id="soldbtn" onclick="kbbSold()" title="Своя статистика: KBB для проданных за 14 дней популярных машин и Tesla Model 3 2022–2023 (по VIN из итогов торгов). Цена продажи ÷ KBB — в вашу базу">KBB для проданных</button>
-<button type="button" onclick="bidsCeiling()" title="Вписать ставку MP = потолок программы («МОЖНО до …», у Major defect — потолок «с дефектом»), вниз до шага ставки, всем машинам этого списка (с вашими фильтрами) — кроме «ПРОПУСТИТЬ» и прошедших торгов. Прежние ставки этих машин заменятся">MP = потолок</button><button type="button" onclick="voicePush()" title="Машины «Списка на осмотр» — на телефон, в приложение «Голосовые заметки» (через ваш закрытый репозиторий). Надиктованное вернётся сюда само">📱 На телефон</button><button type="button" onclick="window.open('/inspection?'+params(),'_blank')" title="Все лоты «Major … Defect» и без фото — одним списком для поездки на аукцион">Список на осмотр</button></form>
+<button type="button" onclick="voicePush()" title="Машины «Списка на осмотр» — на телефон, в приложение «Голосовые заметки» (через ваш закрытый репозиторий). Надиктованное вернётся сюда само">📱 На телефон</button><button type="button" onclick="window.open('/inspection?'+params(),'_blank')" title="Все лоты «Major … Defect» и без фото — одним списком для поездки на аукцион">Список на осмотр</button></form>
 <div class="links" id="links"></div>
 <div id="notesstate" class="muted" style="margin-top:6px"></div><div id="notesbg" class="muted" style="margin-top:4px"></div>
 <details id="soldbox" style="margin-top:8px" ontoggle="if(this.open)loadSoldAll()"><summary id="soldsum">Проданные на торгах (из файлов итогов) — популярные и Tesla Model 3 2022–2023</summary>
@@ -2970,7 +3057,7 @@ function resultsSummary(st){const k=Object.keys(st||{});if(!k.length)return '';
  return '<div><b>История итогов торгов</b> (~/LotAnalyzer/data/auction_results.csv): '+k.map(a=>`${esc(a)} — ${st[a].n} продаж с MMR, цена ÷ MMR ${st[a].median}`+(st[a].enough?' (рынок этой площадки считается по ней)':' (мало для своего рынка, нужно от 20)')).join('; ')+'</div>'}
 function profitItems(x){if(!x.calc_profit_items)return '';let items=[];try{items=JSON.parse(x.calc_profit_items)}catch(e){return ''}
  const rows=items.map(([label,v])=>`<tr><td>${esc(label)}</td><td class="num ${v<0?'neg':''}">${signed(v)}</td></tr>`).join('');
- return `<details class="calc"${$('showcalc').checked?' open':''}><summary>из чего</summary><table>${rows}<tr class="total"><td>Прибыль при покупке по средней цене</td><td class="num">${signed(x.calc_profit_market_usd)}</td></tr></table></details>`}
+ return `<details class="calc"><summary>из чего</summary><table>${rows}<tr class="total"><td>Прибыль при покупке по средней цене</td><td class="num">${signed(x.calc_profit_market_usd)}</td></tr></table></details>`}
 /* Итог торгов: за сколько продана и как это соотносится с нашим потолком */
 /* Прошедшие торги: за сколько продана — сразу рядом с пометкой «торги прошли». */
 function passedPrice(x){if(x.auction_result_price)return `<span class="pill v-ok" title="${esc(x.auction_result||'')}">продана ${money(Number(x.auction_result_price))}</span> `;
@@ -3002,8 +3089,13 @@ let sortBy='';try{sortBy=localStorage.getItem('la-sort')||''}catch(e){}
 /* Фильтр «Major-дефекты» (только CarMax): '' — выкл, engine, trans, both — оба сразу, any — любой из двух. */
 let defectBy='';try{defectBy=localStorage.getItem('la-defect')||''}catch(e){}
 let models=[];try{models=(localStorage.getItem('la-models')||'').split(',').filter(Boolean)}catch(e){}
+/* Поле «Машина или VIN»: VIN целиком или хвост 6+ знаков (5+ цифр) — поиск по VIN; иначе — по машине (как на сервере: looks_like_vin). */
+const vinOf=s=>{const t=String(s||'').trim().toUpperCase();if(!/^[A-HJ-NPR-Z0-9]{6,17}$/.test(t))return '';return t.length===17||(t.match(/\d/g)||[]).length>=5?t:''};
+let onlyHybrid=false;try{onlyHybrid=localStorage.getItem('la-hybrid')==='1'}catch(e){}
+function setHybrid(on){onlyHybrid=on;try{localStorage.setItem('la-hybrid',on?'1':'')}catch(e){}drawModels();refresh()}
 const MODEL_NAMES={civic:'Honda Civic',corolla:'Toyota Corolla',camry:'Toyota Camry',accord:'Honda Accord'};
-function drawModels(){const e=$('modelbtns');if(!e)return;e.innerHTML=Object.entries(MODEL_NAMES).map(([m,t])=>`<button type="button" class="${models.includes(m)?'on':''}" onclick="toggleModel('${m}')" title="Только ${t}; можно нажать несколько — одним списком; ещё раз — выключить">${t}</button>`).join('')}
+function drawModels(){const e=$('modelbtns');if(!e)return;e.innerHTML=Object.entries(MODEL_NAMES).map(([m,t])=>`<button type="button" class="${models.includes(m)?'on':''}" onclick="toggleModel('${m}')" title="Только ${t}; можно нажать несколько — одним списком; ещё раз — выключить">${t}</button>`).join('')+
+ `<button type="button" class="${onlyHybrid?'on':''}" onclick="setHybrid(${!onlyHybrid})" title="Только гибриды и plug-in: Prius, Camry / RAV4 / Accord / CR-V Hybrid, Lexus …h, Insight и т.п. Вместе с кнопкой модели — гибриды этой модели. Ещё раз — все машины">🔋 Гибриды</button>`}
 function toggleModel(m){models=models.includes(m)?models.filter(x=>x!==m):models.concat([m]);try{localStorage.setItem('la-models',models.join(','))}catch(e){}drawModels();refresh()}
 let saleDay='';try{saleDay=localStorage.getItem('la-day')||''}catch(e){}
 function setDay(v){saleDay=v;try{localStorage.setItem('la-day',v)}catch(e){}refresh()}
@@ -3099,9 +3191,9 @@ const TIER_SEP={1:'▼ Ниже — что программа брать не с
  2:'▼ Не интересны: брендированный титул (salvage / rebuilt / lemon …) и TMU — пробег не подтверждён (Not actual miles)',3:'▼ Уже проданы'};
 function sepRow(x,seen){const t=Number(x.tier||0);if(sortBy||onlyBids||onlyNotTake||!t||seen[t])return '';seen[t]=1;
  return `<tr class="sep"><td colspan="11">${TIER_SEP[t]||''}</td></tr>`}
-const SORT_NOTE={'':'одним списком по «Прибыль по средней», сверху — самая большая: и с настоящим KBB, и с прикидкой; под чертой — что программа брать не советует',lane:'по линии и номеру: A/1, A/2 … затем B/1 … — каждая площадка отдельно',market:'сверху — самая низкая средняя цена покупки на аукционе',market_desc:'сверху — самая высокая средняя цена покупки на аукционе',profit:'сверху — самая большая прибыль при покупке по средней цене (одним списком, без деления по вердиктам)',profit_asc:'сверху — самая маленькая прибыль при покупке по средней цене'};
+const SORT_NOTE={'':'одним списком по «Прибыль по средней», сверху — самая большая (при равной прибыли, ±$250, выше — с лучшим Carfax); под чертой — что программа брать не советует',carfax:'сверху — лучшая история по Carfax (A — 1 владелец, без ДТП, сервис), при равной — бо́льшая прибыль; без отчёта Carfax — внизу',lane:'по линии и номеру: A/1, A/2 … затем B/1 … — каждая площадка отдельно',market:'сверху — самая низкая средняя цена покупки на аукционе',market_desc:'сверху — самая высокая средняя цена покупки на аукционе',profit:'сверху — самая большая прибыль при покупке по средней цене (одним списком, без деления по вердиктам)',profit_asc:'сверху — самая маленькая прибыль при покупке по средней цене'};
 function setPassed(on){showPassed=on;try{localStorage.setItem('la-passed',on?'1':'')}catch(e){}refresh()}
-const params=()=>new URLSearchParams({rejected:showRejected?'1':'',place,picked:$('picked').checked?'1':'',passed:showPassed?'1':'',sort:sortBy,defect:defectBy,returned:onlyReturned?'1':'',buyable:onlyBuyable?'1':'',day:saleDay,vin:($('vin')&&$('vin').value||'').trim(),removed:showRemoved?'1':'',arrived:onlyArrived?'1':'',bids:onlyBids?'1':'',nottake:onlyNotTake?'1':'',take:onlyTake?'1':'',models:models.join(','),q:$('q').value,y1:$('y1').value,y2:$('y2').value,miles:$('miles').value,kbb:$('kbb').value,hours:$('hours').value,maxbid:$('maxbid').value,nophoto:$('nophoto').checked?'1':''});
+const params=()=>new URLSearchParams({rejected:showRejected?'1':'',place,picked:$('picked').checked?'1':'',passed:showPassed?'1':'',sort:sortBy,defect:defectBy,returned:onlyReturned?'1':'',buyable:onlyBuyable?'1':'',day:saleDay,vin:vinOf($('q').value),hybrid:onlyHybrid?'1':'',removed:showRemoved?'1':'',arrived:onlyArrived?'1':'',bids:onlyBids?'1':'',nottake:onlyNotTake?'1':'',take:onlyTake?'1':'',models:models.join(','),q:vinOf($('q').value)?'':$('q').value,y1:$('y1').value,y2:$('y2').value,miles:$('miles').value,kbb:$('kbb').value,hours:$('hours').value,maxbid:$('maxbid').value,nophoto:$('nophoto').checked?'1':''});
 /* Потолок: у «ПРОПУСТИТЬ» / «НЕВЫГОДНО» — серым (если всё же брать); нет потолка — коротко почему. */
 function ceilCell(x){const v=x.calc_verdict||'',off=/^(ПРОПУСТИТЬ|НЕВЫГОДНО)/.test(v);
  if(x.calc_max_bid_usd)return off?`<b class="ceil-off" title="${v.startsWith('ПРОПУСТИТЬ')?'Стоп-фактор в истории — потолок, если всё же брать':'Потолок ниже минимума — машина слишком дешёвая для оборота'}">${money(x.calc_max_bid_usd)}</b>`:`<b>${money(x.calc_max_bid_usd)}</b>`;
@@ -3130,7 +3222,6 @@ let tab='popular',lastData=null;try{tab=localStorage.getItem('la-tab')||'popular
 function setTab(g){tab=g;try{localStorage.setItem('la-tab',g)}catch(e){}if(lastData)render(lastData);window.scrollTo({top:$('tabs').getBoundingClientRect().top+window.scrollY-10})}
 /* Один пересчёт за раз: пока идёт KBB-автопилот, файлы приходят каждые 2–3 с — новые запросы не обгоняют
    и не отменяют текущий (раньше окно выбрасывало каждый ответ как устаревший и ничего не показывало). */
-let refreshBusy=false,refreshAgain=false;
 /* Список долго не приходит (программа разбирает сохранённые страницы — после установки или когда пришло сразу много)
    — показываем ход, а не пустое окно. */
 let loadTimer=null,loadOn=false;
@@ -3138,11 +3229,12 @@ async function loadStatus(){try{const s=await (await fetch('/api/load_status')).
  if(s.pending>0)$('stat').textContent=`⏳ Разбираю сохранённые страницы аукционов и KBB: осталось ${s.pending} из ${s.total}${s.parsing?' (сейчас: '+s.parsing+')':''}. Каждая страница разбирается один раз — следующие запуски и новые версии откроются за секунды.`;
  else $('stat').textContent='⏳ Считаю список…'}catch(e){}}
 function loadWatch(on){loadOn=on;clearTimeout(loadTimer);loadTimer=null;if(on){const tick=()=>{loadStatus();loadTimer=setTimeout(tick,2000)};loadTimer=setTimeout(tick,2500)}}
-async function refresh(){if(refreshBusy){refreshAgain=true;return}refreshBusy=true;const my=++refreshNo;loadWatch(true);
- try{const r=await fetch('/api/rows?'+params());const d=await r.json();
+let refreshCtl=null;
+async function refresh(){if(refreshCtl)refreshCtl.abort();const ctl=refreshCtl=new AbortController();const my=++refreshNo;loadWatch(true);
+ try{const r=await fetch('/api/rows?'+params(),{signal:ctl.signal});const d=await r.json();
   if(d.error&&!d.rows){$('stat').textContent='⚠ Ошибка программы: '+d.error+' — подробности в data/errors.log (уходят Claude при «Отправке Claude»)';return}
-  if(my===refreshNo){lastData=d;render(d)}}catch(e){$('stat').textContent='Нет связи с программой: '+e}
- finally{loadWatch(false);refreshBusy=false;if(refreshAgain){refreshAgain=false;refresh()}}}
+  if(my===refreshNo){lastData=d;render(d)}}catch(e){if(e&&e.name==='AbortError')return;$('stat').textContent='Нет связи с программой: '+e}
+ finally{if(my===refreshNo){loadWatch(false);refreshCtl=null;document.body.classList.remove('busy')}}}
 /* «📄 Carfax» у машины: расширение откроет отчёт на Carfax Online (carfaxonline.com/vhr/<VIN>) с вашим входом в Chrome
    на Mac, текст отчёта придёт в программу сам. Ход (открывается, нужен вход, получен, не вышло) — под машиной. */
 let CF={};
@@ -3175,17 +3267,20 @@ $('tabs').innerHTML=TABS.map(([g,t])=>`<button type="button" class="tab${g===tab
 
  winLevelBanner(d)+notTakeBanner(d)+takeBanner(d)+`<div class="sortbar" style="margin:6px 0"><button type="button" class="tab${$('nophoto')&&$('nophoto').checked?' on':''}" onclick="setNoPhoto(!$('nophoto').checked)" title="Только машины без фотографий (NO PICTURES / Check back for images): конкурентов меньше — смотреть самому на месте. Ещё раз — все машины">📷 Без фото <span class="cnt">${d.nophoto_total||0}</span></button> <button type="button" class="tab${onlyBids?' on':''}" onclick="setBids(${!onlyBids})" title="Только машины, на которые вы поставили ставку (MP в заметке или ставка в окне), сверху — самая большая прибыль при вашей ставке">💰 Мои ставки <span class="cnt">${d.bids_total||0}</span></button> <button type="button" class="tab${onlyNotTake?' on':''}${(d.nottake_bids||[]).length?' bad':''}" onclick="setNotTake(${!onlyNotTake})" title="Машины, на которых вы на осмотре нажали «Не беру» в приложении на телефоне. Сверху — где ваша ставка ещё стоит: снимите её на CarMax, чтобы машина не купилась случайно">📱 Не беру <span class="cnt">${d.nottake_total||0}</span>${(d.nottake_bids||[]).length?` · ⚠ со ставкой ${d.nottake_bids.length}`:''}</button> <button type="button" class="tab${onlyTake?' on':''}${(d.take_nobid||[]).length?' warn':''}" onclick="setTake(${!onlyTake})" title="Машины, на которых вы на осмотре нажали «Беру» в приложении на телефоне. Сверху — где ставки ещё нет: поставьте её до торгов">📱 Беру <span class="cnt">${d.take_total||0}</span>${(d.take_nobid||[]).length?` · ⚠ без ставки ${d.take_nobid.length}`:''}</button> <button type="button" class="tab${showRejected?' on':''}" onclick="setRejected(${!showRejected})" title="Машины, на которые вы нажали «🚫 Отбой» после просмотра лота: в общем списке их нет. Нажмите — покажу только их (там же «↩ вернуть»)">🚫 Отбой <span class="cnt">${d.rejected_total||0}</span></button> <button type="button" class="tab${onlyBuyable?' on':''}" onclick="setBuyable(${!onlyBuyable})" title="Только машины, где наш потолок не ниже средней цены покупки на аукционе: их реально купить. Если средняя выше потолка — такую машину почти всегда забирают дороже, осмотр на неё обычно впустую">✅ Реально купить <span class="cnt">${d.buyable_total||0}</span></button> <button type="button" class="tab${onlyArrived?' on':''}" onclick="setArrived(${!onlyArrived})" title="Машины, у которых при прошлом сохранении не было фото (Wait Pictures), а на свежей странице фото появились — за последние 7 дней. Пересмотрите их">🖼 Фото появились <span class="cnt">${d.arrived_total||0}</span></button> <button type="button" class="tab${showRemoved?' on':''}" onclick="setRemoved(${!showRemoved})" title="Машины, у которых вы сняли звёздочку на CarMax: в общем списке их нет, чтобы не мешали. Нажмите — покажу только их; ещё раз — обратно к общему списку">☆ Убранные из избранного <span class="cnt">${d.removed_total||0}</span></button> <button type="button" class="tab${onlyReturned?' on':''}" onclick="setReturned(${!onlyReturned})" title="Машины, которые уже продавались на аукционе (по вашей базе итогов) и снова выставлены: покупатель вернул или перепродаёт. Видно, когда, где и за сколько продана в прошлый раз">↩ Вернулись после продажи <span class="cnt">${d.returned_total||0}</span></button></div>`+
  `<div class="sortbar" style="margin:6px 0"><span class="muted" title="Только машины CarMax с такими замечаниями аукциона">Major-дефекты (CarMax):</span> `+[['','выкл'],['engine','двигатель'],['trans','коробка'],['both','двигатель + коробка'],['any','любой из двух'],['none','без дефекта']].map(([v,t])=>`<button type="button" class="tab${defectBy===v?' on':''}" onclick="setDefect('${v}')">${t}</button>`).join('')+`</div>`+
- `<span class="sortbar"><span class="muted">Сортировка:</span> `+[['','по выгоде: сначала то, что можно брать'],['profit','прибыль ↓ (все вместе, и с прикидкой KBB)'],['lane','лот: A1, A2, A3 …'],['market','средняя цена покупки ↑ (от дешёвых)'],['market_desc','средняя цена покупки ↓']].map(([v,t])=>`<button type="button" class="tab${sortBy===v?' on':''}" onclick="setSort('${v}')">${t}</button>`).join('')+`</span>`+
+ `<span class="sortbar"><span class="muted">Сортировка:</span> `+[['','по выгоде: сначала то, что можно брать'],['profit','прибыль ↓ (все вместе, и с прикидкой KBB)'],['carfax','⭐ Carfax: лучшая история'],['lane','лот: A1, A2, A3 …'],['market','средняя цена покупки ↑ (от дешёвых)'],['market_desc','средняя цена покупки ↓']].map(([v,t])=>`<button type="button" class="tab${sortBy===v?' on':''}" onclick="setSort('${v}')">${t}</button>`).join('')+`</span>`+
  `<div class="muted tabnote">${esc((TABS.find(([g])=>g===tab)||[])[2]||'')} · ${SORT_NOTE[sortBy]||'сверху самые выгодные'}${orderLock&&orderLock.key===listKey()?` · порядок закреплён до ${new Date(orderLock.at+ORDER_MIN*60e3).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'})} — пришедший KBB строки не двигает <button type="button" class="tab" onclick="resort()" title="Расставить машины заново по текущим цифрам">⇅ Пересортировать сейчас</button>`:''}</div>`;
 {const order=keepOrder||lockedOrder(d);if(order){const at=new Map(order.map((v,i)=>[v,i]));d.rows=d.rows.slice().sort((a,b)=>(at.has(a.vin)?at.get(a.vin):1e9)-(at.has(b.vin)?at.get(b.vin):1e9));shown=d.rows}
  if(keepOrder)orderLock={key:listKey(),vins:d.rows.map(x=>x.vin),at:orderLock?orderLock.at:Date.now()}}
-const seenTier={};$('rows').innerHTML=d.rows.map((x,i)=>x.group!==tab?'':sepRow(x,seenTier)+`<tr data-vin="${esc(x.vin||'')}"><td>${x.photo_main_url?`<a class="thumbl" href="${esc(x.lot_url||x.photo_main_url)}" target="_blank" rel="noopener" title="${x.lot_url?'Нажмите на фото — лот откроется в соседней вкладке: все фото, CR, ставка':'Открыть фото'}"><img class="thumb" src="${esc(x.photo_main_url)}" loading="lazy" alt=""><span class="thumbtag">${x.lot_url?'↗ лот':'↗ фото'}</span><span class="thumbhover">${x.lot_url?'Открыть лот ↗':'Открыть фото ↗'}</span></a>`:(x.no_photos?(x.lot_url?`<a class="thumbl nopic" href="${esc(x.lot_url)}" target="_blank" rel="noopener" title="Фото нет — открыть лот в соседней вкладке">нет фото<br>открыть лот ↗</a>`:'<span class="pill v-mid">нет фото</span>'):'')}</td>
+const seenTier={};$('rows').innerHTML=d.rows.map((x,i)=>x.group!==tab?'':sepRow(x,seenTier)+`<tr data-vin="${esc(x.vin||'')}"><td>${x.photo_main_url?`<a class="thumbl" href="${esc(x.lot_url||x.photo_main_url)}" target="_blank" rel="noopener" title="${x.lot_url?'Нажмите на фото — лот откроется в соседней вкладке: все фото, CR, ставка':'Открыть фото'}"><img class="thumb" src="${esc(x.photo_main_url)}" loading="lazy" alt=""><span class="thumbtag">${x.lot_url?'↗ лот':'↗ фото'}</span><span class="thumbhover">${x.lot_url?'Открыть лот ↗':'Открыть фото ↗'}</span></a>`:(x.lot_url?`<a class="thumbl nopic" href="${esc(x.lot_url)}" target="_blank" rel="noopener" title="Открыть лот в соседней вкладке: фото, CR, ставка">${x.no_photos?'нет фото':'фото нет в списке'}<br>открыть лот ↗</a>`:(x.no_photos?'<span class="pill v-mid">нет фото</span>':''))}</td>
 <td>${esc([x.year,x.make,x.model,x.trim].join(' '))}${x.exterior_color?` <span class="muted">· ${esc(x.exterior_color)}</span>`:''}${x.inspect?` <span class="pill v-mid">осмотр: ${esc(x.inspect)}</span>`:''}
-<div class="muted">${esc(x.vin)} · ${esc(x.auction)} ${esc(x.location)}${x.lot_number?' · лот '+esc(x.lot_number):''}${x.key_note?` <span class="pill v-mid" title="${esc(x.key_note)}">🔑 нужен ключ</span>`:''}${Number(x.transport_usd)>0?` <span class="pill v-mid" title="Дальняя площадка: доставка перевозчиком ${money(x.transport_usd)} уже вычтена из прибыли и потолка. Забираете сами (без доставки): Oceanside, Murrieta, Chino. Суммы — config/costs.json: transport_by_location">🚚 доставка ${money(x.transport_usd)}</span>`:''}</div>${x.favorite?'<span class="pill v-ok" title="В избранном на CarMax — машина в списке на печать">★ избранное</span> ':''}${x.voice_notes?`<div class="voice" title="Надиктовано на аукционе (приложение «Голосовые заметки»)">🎤 ${esc(x.voice_notes)}</div>`:''}${x.photo_wait?`<span class="pill v-mid" title="При сохранении списка ${esc(x.photo_wait)} фото не было — ждём: сохраните список позже, программа отметит, когда фото появятся">📷 NO PICTURES — ждём фото</span> `:''}${x.photo_arrived?`<span class="pill v-ok" title="Фото не было, теперь появились — пересмотрите машину">📷 Фото появились ${esc(x.photo_arrived.slice(5).replace('-','/'))}</span> `:''}${x.owners?`<span class="pill ${Number(x.owners)<=1?'v-ok':Number(x.owners)<=2?'v-mid':'v-bad'}" title="AutoCheck: владельцев ${esc(x.owners)}${x.owners_note?' — '+esc(x.owners_note):''}">👤 ${esc(x.owners)} ${Number(x.owners)===1?'владелец':Number(x.owners)<5?'владельца':'владельцев'}</span> `:''}${x.carfax?`<div><span class="pill ${x.carfax_flags?'v-bad':'v-ok'}" title="Carfax${x.carfax_flags?' — настораживает: '+esc(x.carfax_flags):''}">📄 Carfax: ${esc(x.carfax)}</span>${x.carfax_saved?` <a class="lotbtn cfxbtn" href="/carfax/${esc(x.vin)}?mi=${esc(String(x.odometer_miles||'').replace(/\D/g,''))}&car=${encodeURIComponent([x.year,x.make,x.model,x.trim].join(' '))}" target="_blank" rel="noopener" title="Отчёт Carfax, сохранённый в программе: итоги, сервис и календарь ТО, полный текст — на сайт заходить не нужно">Открыть Carfax ↗</a>`:x.carfax_url?` <a href="${esc(x.carfax_url)}" target="_blank" rel="noopener" title="Отчёт Carfax на Carfax Online (пришёл до версии 2026-11-21 — в программе только итоги)">Открыть Carfax ↗</a>`:''}${x.carfax_service?`<div class="cfx-svc ${x.carfax_service_warn?'neg':'muted'}" title="Сервис по Carfax и календарь ТО (config/maintenance.json): что по регламенту пора, а записи нет">🔧 ${esc(x.carfax_service)}</div>`:''}${x.carfax_checks?`<div class="cfx-svc ${x.carfax_checks_bad?'neg':'muted'}" title="Проверки истории по Carfax: пробег (и против аукциона), сколько держали владельцы, перерывы в регистрации, наводнения, перепродажи, отзывные кампании, миль в год">🔎 ${esc(x.carfax_checks)}</div>`:''}${x.carfax_pdf?` <a href="${esc(x.carfax_pdf)}" target="_blank" rel="noopener" title="PDF отчёта Carfax — хранится в программе (~/LotAnalyzer/data/carfax)">PDF Carfax ↗</a>`:''}${x.carfax_check?`<div class="cfx-look" title="Повреждения по Carfax — на что смотреть на осмотре (то же — в списке на осмотр и на телефоне)">${x.carfax_check.split('\n').map(p=>'⚠ '+esc(p)).join('<br>')}</div>`:''}</div>`:''}${cfStatus(x)}${x.accidents!==undefined&&x.accidents!==''?`<div><span class="pill ${Number(x.accidents)===0?'v-ok':Number(x.accidents)===1?'v-mid':'v-bad'}" title="AutoCheck: ${esc(x.accidents_note||'')}">💥 ${Number(x.accidents)===0?'без ДТП':esc(x.accidents)+' ДТП'}</span></div>`:''}${x.returned?`<span class="pill v-mid" title="${esc(x.seen_before||'')}">↩ уже продана ${esc(x.returned)}${Number(x.returned_times)>1?' (продавалась '+esc(x.returned_times)+' раза)':''}${x.returned_price&&x.calc_max_bid_usd?' · наш потолок '+money(Number(x.calc_max_bid_usd)):''}</span> `:''}${x.favorite_removed?'<span class="pill v-mid" title="Убрана из избранного на CarMax: в списке на печать её нет, заметку в Notes программа ей больше не пишет">☆ убрана из избранного</span> ':''}${lightPill(x.auction_light)}${x.odometer_brand==='TMU'?'<span class="pill v-bad" title="True Mileage Unknown — пробег не подтверждён (у CarMax — «Not actual miles»): цена продажи заметно ниже, многие покупатели такие не берут">TMU — пробег не подтверждён</span>':''}${remarksCell(x)}${x.lot_url?`<div><a class="lotbtn" href="${esc(x.lot_url)}" target="_blank" rel="noopener" title="Открыть эту машину на аукционе в соседней вкладке: все фото, Condition Report, ставка (то же — нажатием на фото)">Открыть лот ↗</a>${x.condition_grade?` <span class="pill ${crCls(x.condition_grade)}" title="Condition grade">CR ${esc(x.condition_grade.split(' ')[0])}</span>`:''}${x.cr_url?` <a class="muted" href="${esc(x.cr_url)}" target="_blank" rel="noopener" title="Condition Report на Manheim: повреждения, фото дефектов, шины">CR ↗</a>`:''}</div>`:''}${x.seen_before&&!x.returned?`<div class="seen" title="${esc(x.seen_before)}">был на торгах: ${x.seen_before.split('; ').length} раз(а) — наведите</div>`:''}${x.vin?`<div class="acts"><button type="button" class="tab mic" data-vin="${esc(x.vin)}" onclick="dictate(this)" title="Надиктовать заметку к машине (что не устроило на фото, дефекты …): нажмите и говорите, текст сам допишется в заметку «🎤». Ещё раз — остановить">🎤</button> <button type="button" class="tab" data-vin="${esc(x.vin)}" onclick="editNote(this)" title="Написать или поправить заметку руками">✏</button> <button type="button" class="tab" data-vin="${esc(x.vin)}" data-car="${esc(x.year+' '+x.make+' '+x.model)}" ${x.carfax?'data-again="1" ':''}onclick="carfaxOrder(this)" title="Заказать Carfax на vin-reports-pro.com: расширение само откроет сайт, впишет VIN и закажет отчёт; готовый PDF придёт сюда — с разбором (ДТП, владельцы, штаты, титул) и в расчёте потолка. Отчёт платный">📄 ${x.carfax?'Carfax ещё раз':'Carfax'}</button> <button type="button" class="tab mkt${MKT.includes(x.vin)?' on':''}" data-vin="${esc(x.vin)}" data-car="${esc(x.year+' '+x.make+' '+x.model+(x.odometer_miles?' · '+Math.round(Number(x.odometer_miles)/1000)+'k mi':''))}" onclick="mktToggle(this)" title="Цены рынка именно по этой машине: отметьте нужные машины — вверху появится «Задание для Muse» (Facebook) и «Задание для CarGurus» только по ним">🛒 Рынок</button> ${x.rejected?`<button type="button" class="tab" data-vin="${esc(x.vin)}" onclick="reject(this,false)" title="Отбой ${esc(x.rejected)} — вернуть машину в общий список">↩ вернуть</button>`:`<button type="button" class="tab bad" data-vin="${esc(x.vin)}" data-car="${esc(x.year+' '+x.make+' '+x.model)}" onclick="reject(this,true)" title="Посмотрели лот — брать не будем: машина уйдёт из списка, из списка на печать и из автозапроса KBB. Найти её — кнопкой «🚫 Отбой» над списком">🚫 Отбой</button>`}</div>`:''}</td>
+<div class="muted">${esc(x.vin)} · ${esc(x.auction)} ${esc(x.location)}${x.lot_number?' · лот '+esc(x.lot_number):''}${x.key_note?` <span class="pill v-mid" title="${esc(x.key_note)}">🔑 нужен ключ</span>`:''}${Number(x.transport_usd)>0?` <span class="pill v-mid" title="Дальняя площадка: доставка перевозчиком ${money(x.transport_usd)} уже вычтена из прибыли и потолка. Забираете сами (без доставки): Oceanside, Murrieta, Chino. Суммы — config/costs.json: transport_by_location">🚚 доставка ${money(x.transport_usd)}</span>`:''}</div>${x.favorite?'<span class="pill v-ok" title="В избранном на CarMax — машина в списке на печать">★ избранное</span> ':''}${x.voice_notes?`<div class="voice" title="Надиктовано на аукционе (приложение «Голосовые заметки»)">🎤 ${esc(x.voice_notes)}</div>`:''}${x.photo_wait?`<span class="pill v-mid" title="При сохранении списка ${esc(x.photo_wait)} фото не было — ждём: сохраните список позже, программа отметит, когда фото появятся">📷 NO PICTURES — ждём фото</span> `:''}${x.photo_arrived?`<span class="pill v-ok" title="Фото не было, теперь появились — пересмотрите машину">📷 Фото появились ${esc(x.photo_arrived.slice(5).replace('-','/'))}</span> `:''}${x.owners?`<span class="pill ${Number(x.owners)<=1?'v-ok':Number(x.owners)<=2?'v-mid':'v-bad'}" title="AutoCheck: владельцев ${esc(x.owners)}${x.owners_note?' — '+esc(x.owners_note):''}">👤 ${esc(x.owners)} ${Number(x.owners)===1?'владелец':Number(x.owners)<5?'владельца':'владельцев'}</span> `:''}${x.carfax?`<div>${x.carfax_grade?`<span class="pill ${'AB'.includes(x.carfax_grade)?'v-ok':x.carfax_grade==='C'?'v-mid':'v-bad'}" title="Оценка истории по Carfax: ${esc(x.carfax_score)} из 100 (A — 85+, B — 70+, C — 50+, D — ниже). ${esc(x.carfax_score_why)}. Влияет на порядок в списке: при равной прибыли выше — лучший Carfax">Carfax ${esc(x.carfax_grade)} · ${esc(x.carfax_score)}</span> `:''}<span class="pill ${x.carfax_flags?'v-bad':'v-ok'}" title="Carfax${x.carfax_flags?' — настораживает: '+esc(x.carfax_flags):''}">📄 Carfax: ${esc(x.carfax)}</span>${x.carfax_saved?` <a class="lotbtn cfxbtn" href="/carfax/${esc(x.vin)}?mi=${esc(String(x.odometer_miles||'').replace(/\D/g,''))}&car=${encodeURIComponent([x.year,x.make,x.model,x.trim].join(' '))}" target="_blank" rel="noopener" title="Отчёт Carfax, сохранённый в программе: итоги, сервис и календарь ТО, полный текст — на сайт заходить не нужно">Открыть Carfax ↗</a>`:x.carfax_url?` <a href="${esc(x.carfax_url)}" target="_blank" rel="noopener" title="Отчёт Carfax на Carfax Online (пришёл до версии 2026-11-21 — в программе только итоги)">Открыть Carfax ↗</a>`:''}${x.carfax_service?`<div class="cfx-svc ${x.carfax_service_warn?'neg':'muted'}" title="Сервис по Carfax и календарь ТО (config/maintenance.json): что по регламенту пора, а записи нет">🔧 ${esc(x.carfax_service)}</div>`:''}${x.carfax_checks?`<div class="cfx-svc ${x.carfax_checks_bad?'neg':'muted'}" title="Проверки истории по Carfax: пробег (и против аукциона), сколько держали владельцы, перерывы в регистрации, наводнения, перепродажи, отзывные кампании, миль в год">🔎 ${esc(x.carfax_checks)}</div>`:''}${x.carfax_copy?` <a href="/carfax/${esc(x.vin)}/copy" target="_blank" rel="noopener" title="Отчёт в том виде, как на Carfax Online, — копия в программе: входить на Carfax не нужно">Копия с сайта ↗</a>`:''}${x.carfax_pdf?` <a href="${esc(x.carfax_pdf)}" target="_blank" rel="noopener" title="PDF отчёта Carfax — хранится в программе (data/carfax) и в «Загрузки/Lot Analyzer/Carfax»">PDF Carfax ↗</a>`:''}${x.carfax_check?`<div class="cfx-look" title="Повреждения по Carfax — на что смотреть на осмотре (то же — в списке на осмотр и на телефоне)">${x.carfax_check.split('\n').map(p=>'⚠ '+esc(p)).join('<br>')}</div>`:''}</div>`:''}${cfStatus(x)}${x.accidents!==undefined&&x.accidents!==''?`<div><span class="pill ${Number(x.accidents)===0?'v-ok':Number(x.accidents)===1?'v-mid':'v-bad'}" title="AutoCheck: ${esc(x.accidents_note||'')}">💥 ${Number(x.accidents)===0?'без ДТП':esc(x.accidents)+' ДТП'}</span></div>`:''}${x.returned?`<span class="pill v-mid" title="${esc(x.seen_before||'')}">↩ уже продана ${esc(x.returned)}${Number(x.returned_times)>1?' (продавалась '+esc(x.returned_times)+' раза)':''}${x.returned_price&&x.calc_max_bid_usd?' · наш потолок '+money(Number(x.calc_max_bid_usd)):''}</span> `:''}${x.favorite_removed?'<span class="pill v-mid" title="Убрана из избранного на CarMax: в списке на печать её нет, заметку в Notes программа ей больше не пишет">☆ убрана из избранного</span> ':''}${lightPill(x.auction_light)}${x.odometer_brand==='TMU'?'<span class="pill v-bad" title="True Mileage Unknown — пробег не подтверждён (у CarMax — «Not actual miles»): цена продажи заметно ниже, многие покупатели такие не берут">TMU — пробег не подтверждён</span>':''}${remarksCell(x)}${x.condition_grade||x.cr_url?`<div>${x.condition_grade?`<span class="pill ${crCls(x.condition_grade)}" title="Condition grade">CR ${esc(x.condition_grade.split(' ')[0])}</span>`:''}${x.cr_url?` <a class="muted" href="${esc(x.cr_url)}" target="_blank" rel="noopener" title="Condition Report на Manheim: повреждения, фото дефектов, шины">CR ↗</a>`:''}</div>`:''}${x.seen_before&&!x.returned?`<div class="seen" title="${esc(x.seen_before)}">был на торгах: ${x.seen_before.split('; ').length} раз(а) — наведите</div>`:''}${x.vin?`<div class="acts"><button type="button" class="tab mic" data-vin="${esc(x.vin)}" onclick="dictate(this)" title="Надиктовать заметку к машине (что не устроило на фото, дефекты …): нажмите и говорите, текст сам допишется в заметку «🎤». Ещё раз — остановить">🎤</button> <button type="button" class="tab" data-vin="${esc(x.vin)}" onclick="editNote(this)" title="Написать или поправить заметку руками">✏</button> <button type="button" class="tab" data-vin="${esc(x.vin)}" data-car="${esc(x.year+' '+x.make+' '+x.model)}" ${x.carfax?'data-again="1" ':''}onclick="carfaxOrder(this)" title="Заказать Carfax на vin-reports-pro.com: расширение само откроет сайт, впишет VIN и закажет отчёт; готовый PDF придёт сюда — с разбором (ДТП, владельцы, штаты, титул) и в расчёте потолка. Отчёт платный">📄 ${x.carfax?'Carfax ещё раз':'Carfax'}</button> <button type="button" class="tab mkt${MKT.includes(x.vin)?' on':''}" data-vin="${esc(x.vin)}" data-car="${esc(x.year+' '+x.make+' '+x.model+(x.odometer_miles?' · '+Math.round(Number(x.odometer_miles)/1000)+'k mi':''))}" onclick="mktToggle(this)" title="Проверить, за сколько такие машины продаются в розницу (Facebook Marketplace, CarGurus): отметьте машины — внизу экрана появится панель «Проверка цен» с кнопками. Ещё раз — снять отметку">${MKT.includes(x.vin)?'🛒 ✓ на проверке цен':'🛒 Рынок'}</button> ${x.rejected?`<button type="button" class="tab" data-vin="${esc(x.vin)}" onclick="reject(this,false)" title="Отбой ${esc(x.rejected)} — вернуть машину в общий список">↩ вернуть</button>`:`<button type="button" class="tab bad" data-vin="${esc(x.vin)}" data-car="${esc(x.year+' '+x.make+' '+x.model)}" onclick="reject(this,true)" title="Посмотрели лот — брать не будем: машина уйдёт из списка, из списка на печать и из автозапроса KBB. Найти её — кнопкой «🚫 Отбой» над списком">🚫 Отбой</button>`}</div>`:''}</td>
 <td class="num milescell">${x.odometer_miles?Number(x.odometer_miles).toLocaleString('en-US'):'—'}${x.vin?`<div class="insp">${x.insp_why?`<button type="button" class="tab on" data-vin="${esc(x.vin)}" data-car="${esc(x.year+' '+x.make+' '+x.model)}" onclick="inspectAdd(this,false)" title="${esc(inspTitle(x))}">✓ На осмотре</button>`:`<button type="button" class="tab" data-vin="${esc(x.vin)}" data-car="${esc(x.year+' '+x.make+' '+x.model)}" onclick="inspectAdd(this,true)" title="${x.inspect_off?'Убрали с осмотра '+esc(x.inspect_off)+'. ':''}В список на осмотр: посмотрели лот — машину надо осмотреть самому (повреждения, нет фото …). Сразу попадёт в список на осмотр и на телефон, с пометкой «добавлено вручную»">На осмотр</button>`}</div>`:''}${x.high_miles_value?'<div><span class="pill v-ok" title="Пробег 140–180 тыс. миль: на CarMax такие уходят дешевле всего относительно KBB (≈0,74 за октябрь). У Toyota / Honda / Lexus — хороший запас">🛣 большой пробег — дёшево</span></div>':''}</td>
 <td class="rate">${rateCell(x)}</td>
 <td class="num kbbcell">${x.vin?`<input class="kbb bid" data-vin="${esc(x.vin)}" value="${esc(x.my_proxy_usd)}" placeholder="ставка" inputmode="numeric" title="Ваша ставка (proxy bid). Enter — сохранить и пересчитать" oninput="previewBid(this)" onchange="saveBid(this)"><div class="muted pv" id="pv-${esc(x.vin)}"></div>`:money(x.my_proxy_usd)}${bidShare(x)}${x.profit_at_my_bid_usd?`<div class="muted" title="Прибыль при вашей ставке: ${esc(x.profit_at_my_bid_items||'')}">прибыль <b class="${Number(x.profit_at_my_bid_usd)<0?'neg':'pos'}">${signed(x.profit_at_my_bid_usd)}</b></div>${bidCalc(x.profit_at_my_bid_items)}`:''}${x.current_bid_usd?`<div class="muted">на сайте ${money(x.current_bid_usd)}</div>`:''}${x.auction==='CarMax'&&x.my_proxy_usd&&x.phone_take==='Не беру'&&/vehicledetail\/\d+/.test(x.lot_url||'')?`<div><a class="fg neg" href="${esc(x.lot_url)}" target="_blank" rel="noopener" title="На осмотре — «Не беру»: откройте лот и снимите ставку на CarMax, потом очистите поле ставки здесь">снять ставку на CarMax ↗</a></div>`:''}${x.auction==='CarMax'&&x.my_proxy_usd&&x.phone_take!=='Не беру'&&/vehicledetail\/\d+/.test(x.lot_url||'')?`<div><a class="fg" href="${esc(x.lot_url)}#la-bid=${esc(String(x.my_proxy_usd).replace(/\D/g,''))}" target="_blank" rel="noopener" title="Откроет лот на CarMax и впишет ставку в «Set early bid» (вниз до шага $50). Способ оплаты и «Place bid» — вы сами">поставить на CarMax ↗</a></div>`:''}</td><td class="num kbbcell">${x.vin?`<input class="kbb" data-vin="${esc(x.vin)}" data-miles="${esc(x.odometer_miles)}" data-year="${esc(x.year)}" data-make="${esc(x.make)}" data-model="${esc(x.model)}" data-trim="${esc(x.trim)}" value="${esc(x.kbb_private_party_usd)}" placeholder="KBB PP" inputmode="numeric" title="KBB Private Party, 92620, Good — из приложения. Enter — пересчитать" onchange="saveKbb(this)">`:money(x.kbb_private_party_usd)}
-${!x.kbb_private_party_usd&&x.kbb_estimate_usd?`<div class="muted" title="${esc(x.kbb_estimate_source)}">≈ ${money(x.kbb_estimate_usd)} <span class="pill v-mid">предварительно</span></div>`:''}${x.fb_median_usd?`<div class="muted" title="${esc(x.fb_note)} — уже в цене продажи (costs.json: fb_market)">🛒 FB ${money(x.fb_median_usd)} <small>(${esc(x.fb_n)})</small></div>${cmpLinks(x.fb_links)}`:''}${x.cg_median_usd?`<div class="muted" title="${esc(x.cg_note)} — уже в цене продажи (costs.json: cargurus)">🅲 CG ${x.cg_imv_usd?'IMV '+money(x.cg_imv_usd):money(x.cg_median_usd)} <small>(${esc(x.cg_n)}${x.cg_days?', ~'+esc(x.cg_days)+' дн.':''})</small></div>${cmpLinks(x.cg_links)}`:''}${x.vin&&x.auction==='CarMax'?`<div><input class="kbb mmr" data-vin="${esc(x.vin)}" value="${x.mmr_manual?esc(x.mmr_adjusted_usd):''}" placeholder="${x.mmr_adjusted_usd&&!x.mmr_manual?'MMR '+money(x.mmr_adjusted_usd):'MMR'}" inputmode="numeric" title="MMR (Manheim Market Report) — с mmr.manheim.com или из приложения Manheim, Adjusted MMR для этого пробега. Enter — сохранить: идёт в ликвидность и в расчёт" onchange="saveMmr(this)"></div>`:x.mmr_adjusted_usd?`<div class="muted">MMR ${money(x.mmr_adjusted_usd)}</div>`:''}${x.mmr_est_usd&&!x.mmr_manual?`<div class="muted" title="${esc(x.mmr_est_note)}. Точный MMR — впишите в поле выше">≈ MMR ${money(x.mmr_est_usd)} <small>(${esc(x.mmr_est_n)})</small></div>`:''}${x.flip_ceiling_usd?`<div class="muted" title="${esc(x.flip_note)}">🔁 Manheim: до ${money(x.flip_ceiling_usd)}${x.flip_profit_usd?` <b class="${Number(x.flip_profit_usd)>=500?'pos':'neg'}">${Number(x.flip_profit_usd)>=0?'+':'−'}${money(Math.abs(Number(x.flip_profit_usd)))}</b>`:''}</div>`:''}${x.liq?`<div><span class="pill ${x.liq==='высокая'?'v-ok':x.liq==='низкая'?'v-bad':'v-mid'}" title="Ликвидность: ${esc(x.liq_note)}">💧 ${esc(x.liq)}</span></div>`:''}${x.kbb_prelim_usd?`<div class="muted" title="Предварительная цена, которую программа показывала до настоящего KBB. По таким парам она учится: следующие прикидки поправляются">прикидка была ≈ ${money(x.kbb_prelim_usd)} <b class="${Math.abs(Number(x.kbb_prelim_pct))<=10?'pos':'neg'}">${esc(x.kbb_prelim_pct)}%</b></div>`:''}<div class="muted" title="${esc(x.kbb_entered)}">${x.kbb_url?`<a class="muted" href="${esc(x.kbb_url)}" target="_blank" rel="noopener" title="Открыть страницу KBB, откуда взята цена: ${esc(x.kbb_entered)}">${esc(kbbShort(x.kbb_entered))} ↗</a>`:esc(kbbShort(x.kbb_entered))}</div>${(x.vin||x.lot_number)&&x.year&&x.make&&x.odometer_miles?`<div><a class="muted" href="${esc(laUrl([x]))}" onclick="openKbb([shown[${i}]]);return false" title="Откроется kbb.com и сам получит KBB (расширение «Lot Analyzer KBB»; без него — нажмите там закладку «💾 Сохранить для анализа»): комплектация, пробег ${esc(x.odometer_miles)}, 92620, Private Party, Good">${x.kbb_private_party_usd?'обновить ↗':'получить KBB ↗'}</a></div>`:''}</td>
+${!x.kbb_private_party_usd&&x.kbb_estimate_usd?`<div class="muted" title="${esc(x.kbb_estimate_source)}">≈ ${money(x.kbb_estimate_usd)} <span class="pill v-mid">предварительно</span></div>`:''}${x.fb_median_usd?`<div class="muted" title="${esc(x.fb_note)} — уже в цене продажи (costs.json: fb_market)">🛒 FB ${money(x.fb_median_usd)} <small>(${esc(x.fb_n)})</small></div>${cmpLinks(x.fb_links)}`:''}${x.cg_median_usd?`<div class="muted" title="${esc(x.cg_note)} — уже в цене продажи (costs.json: cargurus)">🅲 CG ${x.cg_imv_usd?'IMV '+money(x.cg_imv_usd):money(x.cg_median_usd)} <small>(${esc(x.cg_n)}${x.cg_days?', ~'+esc(x.cg_days)+' дн.':''})</small></div>${cmpLinks(x.cg_links)}`:''}${x.vin&&x.auction==='CarMax'?`<div><input class="kbb mmr" data-vin="${esc(x.vin)}" value="${x.mmr_manual?esc(x.mmr_adjusted_usd):''}" placeholder="${x.mmr_adjusted_usd&&!x.mmr_manual?'MMR '+money(x.mmr_adjusted_usd):'MMR'}" inputmode="numeric" title="MMR (Manheim Market Report) — с mmr.manheim.com или из приложения Manheim, Adjusted MMR для этого пробега. Enter — сохранить: идёт в ликвидность и в расчёт" onchange="saveMmr(this)"></div>`:x.mmr_adjusted_usd?`<div class="muted">MMR ${money(x.mmr_adjusted_usd)}</div>`:''}${x.vin&&(x.mmr_est_usd||x.mmr_adjusted_usd)?`<div class="muted mmrline">`+
+  (x.mmr_est_usd&&!x.mmr_manual?`<a href="#" class="mmrlink" data-vin="${esc(x.vin)}" data-mi="${esc(x.odometer_miles)}" onclick="mmrOpen(this);return false" title="${esc(x.mmr_est_note)}. Нажмите — откроется Manheim MMR, VIN уже скопирован (вставьте ⌘V); точный MMR — впишите в поле выше">≈ MMR ${money(x.mmr_est_usd)} <small>(${esc(x.mmr_est_n)})</small> ↗</a>`:
+   `<a href="#" class="mmrlink" data-vin="${esc(x.vin)}" data-mi="${esc(x.odometer_miles)}" onclick="mmrOpen(this);return false" title="Открыть Manheim MMR, VIN уже скопирован (вставьте ⌘V)">проверить на Manheim MMR ↗</a>`)+
+  ` · <a href="/mmr?vin=${esc(x.vin)}" target="_blank" rel="noopener" class="fg" title="По каким машинам из ваших выгрузок Manheim посчитана прикидка, с их MMR и пробегом">как посчитано ↗</a></div>`:''}${x.flip_ceiling_usd?`<div class="muted" title="${esc(x.flip_note)}">🔁 Manheim: до ${money(x.flip_ceiling_usd)}${x.flip_profit_usd?` <b class="${Number(x.flip_profit_usd)>=500?'pos':'neg'}">${Number(x.flip_profit_usd)>=0?'+':'−'}${money(Math.abs(Number(x.flip_profit_usd)))}</b>`:''}</div>`:''}${x.liq?`<div><span class="pill ${x.liq==='высокая'?'v-ok':x.liq==='низкая'?'v-bad':'v-mid'}" title="Ликвидность: ${esc(x.liq_note)}">💧 ${esc(x.liq)}</span></div>`:''}${x.kbb_prelim_usd?`<div class="muted" title="Предварительная цена, которую программа показывала до настоящего KBB. По таким парам она учится: следующие прикидки поправляются">прикидка была ≈ ${money(x.kbb_prelim_usd)} <b class="${Math.abs(Number(x.kbb_prelim_pct))<=10?'pos':'neg'}">${esc(x.kbb_prelim_pct)}%</b></div>`:''}<div class="muted" title="${esc(x.kbb_entered)}">${x.kbb_url?`<a class="muted" href="${esc(x.kbb_url)}" target="_blank" rel="noopener" title="Открыть страницу KBB, откуда взята цена: ${esc(x.kbb_entered)}">${esc(kbbShort(x.kbb_entered))} ↗</a>`:esc(kbbShort(x.kbb_entered))}</div>${(x.vin||x.lot_number)&&x.year&&x.make&&x.odometer_miles?`<div><a class="muted" href="${esc(laUrl([x]))}" onclick="openKbb([shown[${i}]]);return false" title="Откроется kbb.com и сам получит KBB (расширение «Lot Analyzer KBB»; без него — нажмите там закладку «💾 Сохранить для анализа»): комплектация, пробег ${esc(x.odometer_miles)}, 92620, Private Party, Good">${x.kbb_private_party_usd?'обновить ↗':'получить KBB ↗'}</a></div>`:''}</td>
 
 <td class="num" title="Средняя цена покупки на аукционе: за сколько такая машина обычно уходит (Manheim — от MMR, CarMax — от KBB; медиана по итогам торгов)">${money(x.market_estimate_usd)}${x.market_share?`<div class="muted" title="Средняя покупка — доля от ${esc(x.share_base)}: столько обычно платят победители за такую машину">${shareTxt(x.market_share)} ${esc(x.share_base)}</div>`:''}</td>
 <td class="num" title="Прибыль, если купить по средней цене покупки на аукционе: продажа − расходы − (средняя цена покупки + сборы аукциона)"><b class="${Number(x.calc_profit_market_usd)<0?'neg':'pos'}">${signed(x.calc_profit_market_usd)}</b>${profitItems(x)}</td>
@@ -3255,13 +3350,13 @@ function drawCarfaxAuto(d){const e=$('cfauto'),c=d.carfax_auto,L=d.carfax_login|
  if(!c||!c.kbb){e.innerHTML=L.need?login:'';return}
  let line=`машин с KBB ${c.kbb}: Carfax есть у <b>${c.have}</b>`+(c.left?`, в очереди <b>${c.left}</b>`:'')+(c.failed?`, <span title="${esc((c.failed_cars||[]).join('; '))}">не вышло ${c.failed} — закажите кнопкой «📄 Carfax»</span>`:'');
  if(c.why&&!(c.why==='login'&&L.need))line+=` · <b class="${/^(login|errors)$/.test(c.why)?'neg':''}">${/^(login|errors)$/.test(c.why)?'⚠ ':''}${esc(c.note)}</b>`;
- e.innerHTML=login+`📄 Carfax сам (каждой машине с KBB, по одной, в фоне): ${line}`}
+ e.innerHTML=login+`📄 Carfax сам (каждой машине с KBB, по одной, в фоне): ${line} · <a href="/carfax_stats" target="_blank" rel="noopener" title="Влияет ли Carfax на цену продажи на ваших торгах: по оценке A–D, ДТП, владельцам, аренде, сервису">📊 Carfax и цена продажи ↗</a>`}
 /* «🔑 Открыть Carfax»: расширение показывает вкладку входа Carfax (или открывает Carfax Online) — войти можете только вы. */
 function carfaxLogin(){if(!hasExt()){toast('Войдите на Carfax Online в Chrome на Mac (там, где расширение «Lot Analyzer KBB»).',true);return}
  window.postMessage({source:'lot-analyzer',type:'carfax-login',id:'cfl'+Date.now()},'*')}
 /* Объявления: Facebook Marketplace (Muse) и CarGurus (Claude в Chrome) — задание редко и коротко (только группы без свежих
    цен), ответ (CSV) — сюда или файлом в «Загрузки/Lot Analyzer». */
-const SRC={fb:{key:'fb_market',title:'🛒 Facebook Marketplace (Muse)',agent:'Muse',task:'📋 Задание для Muse',ans:'📥 Ответ Muse',file:'fb_market'},
+const SRC={fb:{key:'fb_market',title:'🛒 Facebook Marketplace (Muse)',agent:'Muse',task:'📋 Задание для Muse (вручную)',ans:'📥 Ответ Muse',file:'fb_market'},
  cg:{key:'cargurus',title:'🅲 CarGurus (Claude в Chrome)',agent:'Claude в Chrome (вкладка CarGurus)',task:'📋 Задание для CarGurus',ans:'📥 Ответ CarGurus',file:'cargurus'}};
 const TASKS={};
 /* «🔁 Опт на Manheim»: MMR у машин CarMax и потолок перепродажи (купить на CarMax → сдать на Manheim); страница /flip. */
@@ -3286,14 +3381,15 @@ function drawResale(d){const e=$('rsl'),r=d.resale;if(!e||!r)return;const link=t
 /* «🛒 Рынок» у машины: отобранные машины (помнит этот браузер) — задание для Muse и CarGurus только по ним. */
 let MKT=[],MKT_CAR={};try{MKT=JSON.parse(localStorage.getItem('la-mkt')||'[]');MKT_CAR=JSON.parse(localStorage.getItem('la-mkt-car')||'{}')}catch(e){}
 function mktSave(){try{localStorage.setItem('la-mkt',JSON.stringify(MKT));localStorage.setItem('la-mkt-car',JSON.stringify(MKT_CAR))}catch(e){}drawMkt()}
-function mktToggle(b){const v=b.dataset.vin;if(MKT.includes(v)){MKT=MKT.filter(x=>x!==v);delete MKT_CAR[v];b.classList.remove('on')}else{MKT.push(v);MKT_CAR[v]=b.dataset.car;b.classList.add('on')}mktSave()}
-function mktClear(){MKT=[];MKT_CAR={};document.querySelectorAll('button.mkt.on').forEach(b=>b.classList.remove('on'));mktSave()}
+function mktToggle(b){const v=b.dataset.vin;if(MKT.includes(v)){MKT=MKT.filter(x=>x!==v);delete MKT_CAR[v];b.classList.remove('on');b.textContent='🛒 Рынок';toast('Снято с проверки цен: '+(b.dataset.car||v))}
+ else{MKT.push(v);MKT_CAR[v]=b.dataset.car;b.classList.add('on');b.textContent='🛒 ✓ на проверке цен';toast(`🛒 ${b.dataset.car||v} — на проверке цен. Панель «Проверка цен» — внизу экрана: «🤖 Facebook — сам» или «🅲 CarGurus»`)}mktSave()}
+function mktClear(){MKT=[];MKT_CAR={};document.querySelectorAll('button.mkt.on').forEach(b=>{b.classList.remove('on');b.textContent='🛒 Рынок'});mktSave()}
 function drawMkt(){const e=$('mktbar');if(!e)return;e.hidden=!MKT.length;if(!MKT.length){e.innerHTML='';return}
- e.innerHTML=`🛒 <b>Рынок по выбранным машинам (${MKT.length}):</b> ${MKT.map(v=>esc(MKT_CAR[v]||v)).join(', ')} · `+
-  `<button type="button" onclick="agentRun('fb',MKT)" title="Расширение само отдаст задание Muse на muse.ai и загрузит ответ">🤖 Muse сам</button> `+
-  `<button type="button" onclick="agentRun('cg',MKT)" title="Задание — на странице программы для Claude в Chrome; запустите ярлык /cargurus">🤖 CarGurus сам</button> `+
-  `<button type="button" onclick="srcTask('fb',MKT)">📋 Задание для Muse (Facebook)</button> <button type="button" onclick="srcTask('cg',MKT)">📋 Задание для CarGurus</button> `+
-  `<button type="button" onclick="mktClear()">✕ Очистить</button>`}
+ e.innerHTML=`🛒 <b>Проверка цен продажи</b> (Facebook Marketplace, CarGurus) — отмечено машин: ${MKT.length}: ${MKT.map(v=>esc(MKT_CAR[v]||v)).join(', ')}<br>`+
+  `<button type="button" onclick="agentRun('fb',MKT)" title="Автоматически: расширение само вставит задание по этим машинам на muse.ai (Facebook Marketplace), дождётся ответа (5–20 мин) и загрузит цены сюда — ничего копировать не нужно">🤖 Facebook — сам</button> `+
+  `<button type="button" onclick="agentRun('cg',MKT)" title="CarGurus проверяет Claude в Chrome: задание по этим машинам готовится в программе — затем запустите ярлык /cargurus в Claude в Chrome, ответ придёт сюда сам">🅲 CarGurus — подготовить для Claude</button> `+
+  `<span class="muted">вручную:</span> <button type="button" onclick="srcTask('fb',MKT)" title="Показать текст задания — скопировать и вставить в Muse самому; ответ — кнопкой «📥 Ответ Muse»">📋 текст для Muse</button> <button type="button" onclick="srcTask('cg',MKT)" title="Показать текст задания для CarGurus — скопировать самому">📋 текст для CarGurus</button> `+
+  `<button type="button" onclick="mktClear()" title="Снять отметку «🛒» со всех машин — панель закроется">✕ Снять все отметки</button>`}
 function drawFb(d){for(const s of ['fb','cg']){const e=$(s+'m'),f=d[SRC[s].key];if(!e||!f)continue;
  const last=f.last_answer?new Date(f.last_answer*1000).toLocaleDateString('ru-RU',{day:'2-digit',month:'2-digit'}):'';
  e.innerHTML=`${SRC[s].title}: ${f.listings?`объявлений ${f.listings}${last?', последний ответ '+last:''}`:'цен пока нет'}`+
@@ -3307,7 +3403,7 @@ function agentState(s,A){const who=s==='fb'?'Muse':'Claude в Chrome';const j=A.
   if(s==='cg')return ` · 🤖 <b>задание для ${who} готово</b> (${what}) — запустите ярлык /cargurus в Claude в Chrome`;
   return ` · 🤖 <b>${who}: ${j.state==='queued'?'задание ждёт расширение (до минуты)':j.state==='taken'?'открываю muse.ai…':'отправлено, жду таблицу (обычно 5–20 мин)'}</b> (${what})`}
  if(l)return ` · ${l.state==='done'?'✅':'⚠'} ${who} ${tm(l.at)}: ${esc(l.note||'')}`;return ''}
-function agentBlock(s,A){if(s==='fb')return ` · <button type="button" onclick="agentRun('fb')" title="Расширение само откроет muse.ai, вставит задание (группы без свежих цен), дождётся таблицы и загрузит её сюда">🤖 Muse сам</button>`+
+function agentBlock(s,A){if(s==='fb')return ` · <button type="button" onclick="agentRun('fb')" title="Автоматически: расширение само откроет muse.ai, вставит задание (все группы без свежих цен), дождётся таблицы и загрузит её сюда. «📋 Задание для Muse» — то же задание текстом, чтобы вставить вручную">🤖 Muse — сам (авто)</button>`+
   ` <label class="muted" title="Раз в день после ${A.hour||19}:00 — если есть группы без свежих цен (то же правило, что у задания: не чаще раза в 14 дней на группу)"><input type="checkbox" ${A.auto?'checked':''} onchange="agentAuto('fb',this.checked)"> авто раз в день</label>`+agentState(s,A);
  return ` · <button type="button" onclick="agentHelp()" title="Claude в Chrome по расписанию сам берёт задание со страницы программы и загружает ответ">🤖 CarGurus сам — настроить</button>`+agentState(s,A)}
 async function agentRun(s,vins){let d={};try{const r=await fetch('/api/agent_run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({src:s,vins:vins||[]})});d=await r.json()}catch(e){d={note:'нет связи с программой'}}
@@ -3354,6 +3450,11 @@ function kbbWeekRun(){if(!hasExt()||extV()<2.23){alert('Нужно расшир�
 /* Конкуренты (CarGurus / Facebook): номера 1, 2, 3 … — каждый открывает своё объявление; наведите — год, пробег, цена. */
 function cmpLinks(raw){let list=[];try{list=JSON.parse(raw||'[]')}catch(e){}if(!list.length)return'';
  return `<div class="cmp">${list.map((l,i)=>l.u?`<a href="${esc(l.u)}" target="_blank" rel="noopener" title="${esc(l.t)}">${i+1}</a>`:`<span title="${esc(l.t)} — ссылки нет">${i+1}</span>`).join(' ')}</div>`}
+/* «≈ MMR» у машины: VIN — в буфер, Manheim MMR — в новой вкладке (вход ваш; сайт программа не заполняет — правила Manheim). */
+async function mmrOpen(a){const vin=a.dataset.vin,mi=Math.round(Number(String(a.dataset.mi||'').replace(/\D/g,''))||0);let ok=false;
+ try{await navigator.clipboard.writeText(vin);ok=true}catch(e){}
+ window.open('https://mmr.manheim.com/','_blank');
+ toast(ok?`VIN ${vin} скопирован — вставьте его в поле VIN на Manheim MMR (⌘V), пробег ${mi.toLocaleString('en-US')}. Точный MMR — впишите в поле «MMR» у машины`:`Скопируйте VIN ${vin} и вставьте на Manheim MMR; пробег ${mi.toLocaleString('en-US')}`)}
 async function saveMmr(el){const v=el.value.replace(/[$,\s]/g,'');el.disabled=true;
 try{await fetch('/api/mmr',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({vin:el.dataset.vin,usd:v})});await refresh()}catch(e){alert('Не сохранилось: '+e)}}
 async function saveKbb(el){const v=el.value.replace(/[$,\s]/g,'');el.disabled=true;
@@ -3385,11 +3486,11 @@ async function kbbSold(){const btn=$('soldbtn');
 /* Что сейчас сужает список — видно сразу (фильтры запоминаются между запусками). */
 function activeFilters(){const f=[];const v=id=>($(id)&&$(id).value||'').trim();
  if(place)f.push((placeList().length>1?'площадки: ':'площадка: ')+placeList().join(', '));if($('picked')&&$('picked').checked)f.push('только отобранные (KBB или ставка)');
- if($('nophoto')&&$('nophoto').checked)f.push('без фото');if($('vin')&&$('vin').value.trim())f.push('VIN: '+$('vin').value.trim().toUpperCase()+' (остальные фильтры не действуют)');if(saleDay)f.push('день торгов: '+dayLabel(saleDay));if(onlyBids)f.push('только мои ставки (по прибыли)');if(onlyNotTake)f.push('только «📱 Не беру»');if(onlyTake)f.push('только «📱 Беру»');if(onlyArrived)f.push('только «фото появились»');if(showRemoved)f.push('только убранные из избранного CarMax');if(onlyReturned)f.push('только вернувшиеся после продажи');if(onlyBuyable)f.push('реально купить (потолок ≥ средней цены)');if(showRejected)f.push('только «🚫 Отбой»');if(models.length)f.push('модели: '+models.map(m=>({civic:'Honda Civic',corolla:'Toyota Corolla'}[m])).join(' + '));if(defectBy)f.push('Major-дефекты: '+({engine:'двигатель',trans:'коробка',both:'двигатель + коробка',any:'любой из двух',none:'без дефекта'}[defectBy]||defectBy));
- if(v('q'))f.push('машина: «'+v('q')+'»');if(v('y1')||v('y2'))f.push('годы '+(v('y1')||'…')+'–'+(v('y2')||'…'));if(v('miles'))f.push('пробег до '+v('miles'));
- if(v('maxbid')&&v('maxbid')!=='15000')f.push('потолок до $'+v('maxbid'));return f}
-function resetFilters(){place='';setNear(false);defectBy='';onlyReturned=false;onlyBuyable=false;showRejected=false;try{localStorage.setItem('la-buyable','');localStorage.setItem('la-rejected','')}catch(e){}showRemoved=false;onlyArrived=false;onlyBids=false;onlyNotTake=false;onlyTake=false;models=[];saleDay='';try{localStorage.setItem('la-day','');localStorage.setItem('la-bids','');localStorage.setItem('la-nottake','');localStorage.setItem('la-take','');localStorage.setItem('la-arrived','');localStorage.setItem('la-removed','');localStorage.setItem('la-models','');localStorage.setItem('la-place','');localStorage.setItem('la-defect','');localStorage.setItem('la-returned','');localStorage.setItem('la-picked','')}catch(e){}
- ['q','y1','y2','miles','vin'].forEach(id=>{if($(id))$(id).value=''});if($('maxbid'))$('maxbid').value='15000';if($('picked'))$('picked').checked=false;if($('nophoto'))$('nophoto').checked=false;refresh()}
+ if($('nophoto')&&$('nophoto').checked)f.push('без фото');if(vinOf($('q').value))f.push('VIN: '+vinOf($('q').value)+' (остальные фильтры не действуют)');if(onlyHybrid)f.push('только гибриды');if(saleDay)f.push('день торгов: '+dayLabel(saleDay));if(onlyBids)f.push('только мои ставки (по прибыли)');if(onlyNotTake)f.push('только «📱 Не беру»');if(onlyTake)f.push('только «📱 Беру»');if(onlyArrived)f.push('только «фото появились»');if(showRemoved)f.push('только убранные из избранного CarMax');if(onlyReturned)f.push('только вернувшиеся после продажи');if(onlyBuyable)f.push('реально купить (потолок ≥ средней цены)');if(showRejected)f.push('только «🚫 Отбой»');if(models.length)f.push('модели: '+models.map(m=>({civic:'Honda Civic',corolla:'Toyota Corolla'}[m])).join(' + '));if(defectBy)f.push('Major-дефекты: '+({engine:'двигатель',trans:'коробка',both:'двигатель + коробка',any:'любой из двух',none:'без дефекта'}[defectBy]||defectBy));
+ if(v('q')&&!vinOf(v('q')))f.push('машина: «'+v('q')+'»');if(v('y1')||v('y2'))f.push('годы '+(v('y1')||'…')+'–'+(v('y2')||'…'));if(v('miles'))f.push('пробег до '+v('miles'));
+ if(v('maxbid'))f.push('потолок до $'+v('maxbid'));return f}
+function resetFilters(){place='';onlyHybrid=false;try{localStorage.setItem('la-hybrid','')}catch(e){}setNear(false);defectBy='';onlyReturned=false;onlyBuyable=false;showRejected=false;try{localStorage.setItem('la-buyable','');localStorage.setItem('la-rejected','')}catch(e){}showRemoved=false;onlyArrived=false;onlyBids=false;onlyNotTake=false;onlyTake=false;models=[];saleDay='';try{localStorage.setItem('la-day','');localStorage.setItem('la-bids','');localStorage.setItem('la-nottake','');localStorage.setItem('la-take','');localStorage.setItem('la-arrived','');localStorage.setItem('la-removed','');localStorage.setItem('la-models','');localStorage.setItem('la-place','');localStorage.setItem('la-defect','');localStorage.setItem('la-returned','');localStorage.setItem('la-picked','')}catch(e){}
+ ['q','y1','y2','miles','vin'].forEach(id=>{if($(id))$(id).value=''});if($('maxbid'))$('maxbid').value='';if($('picked'))$('picked').checked=false;if($('nophoto'))$('nophoto').checked=false;refresh()}
 function showFilters(){drawModels();const e=$('filters');if(!e)return;const f=activeFilters();
  e.innerHTML=f.length?`<b>Включены фильтры:</b> ${esc(f.join(' · '))} — в списке не все машины. <button type="button" class="tab" onclick="resetFilters()">сбросить фильтры</button>`:''}
 /* Уже запрошенные машины (VIN → когда): повторное нажатие, пока KBB ещё идёт, не запрашивает их снова, а берёт следующие. */
@@ -3531,14 +3632,6 @@ function openBg(url,cars){if(!hasExt())return false;window.postMessage({source:'
 /* «поставить на CarMax» (a.fg) открывается обычно — там вы сами нажимаете «Place bid». */
 document.addEventListener('click',e=>{const a=e.target.closest&&e.target.closest('a[target="_blank"]:not(.fg)');
  if(!a||REMOTE||e.metaKey||e.ctrlKey||e.shiftKey||e.button!==0||!/^https:/.test(a.href)||!hasExt())return;e.preventDefault();openBg(a.href)},true);
-async function bidsCeiling(){
- const list=((lastData&&lastData.rows)||[]).filter(x=>x.vin&&!x.passed&&x.phone_take!=='Не беру'&&(x.calc_max_bid_usd||x.calc_max_bid_if_defect_usd)&&!/^(ПРОПУСТИТЬ|НЕВЫГОДНО)/.test(x.calc_verdict||''));
- if(!list.length){$('stat').textContent='В этом списке нет машин с потолком (кроме «ПРОПУСТИТЬ» и прошедших торгов).';return}
- const f=activeFilters();
- if(!confirm(`Вписать ставку MP = потолок программы ${list.length} машинам${f.length?' этого списка ('+f.join(' · ')+')':' (фильтров нет — это все машины на экране)'}? Прежние ставки этих машин заменятся.`))return;
- try{const r=await fetch('/api/bids_ceiling',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({vins:list.map(x=>x.vin),hours:$('hours').value})});const d=await r.json();
-  keepOrder=shown.map(x=>x.vin);await refresh();$('stat').textContent=`Ставка MP = потолок вписана ${d.saved} машинам (вниз до шага: $50 / $100 / $250). Расширение запишет «MP …» в Notes на CarMax; на самом сайте ставку ставите вы.`}
- catch(e){$('stat').textContent='Не сохранилось: окно программы не отвечает'}}
 async function voicePush(){$('stat').textContent='Отправляю список на осмотр на телефон…';
  /* Тот же список, что на печать: фильтры окна и машины, убранные кнопкой ✕ в списке на осмотр. */
  const removed=new Set();try{for(let i=0;i<localStorage.length;i++){const k=localStorage.key(i);if(k&&k.startsWith('la-inspection2:')){const st=JSON.parse(localStorage.getItem(k)||'{}');(st.removed||[]).forEach(v=>removed.add(v))}}}catch(e){}
@@ -3582,13 +3675,16 @@ $('links').innerHTML=d.map(x=>`<a class="btn sec fg" href="${esc(x.url)}" target
 async function saveLink(){await fetch('/api/links',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({q:$('q').value,auction:$('la').value,url:$('lu').value})});loadLinks()}
 let seenFiles='';
 async function watchFiles(){try{const r=await fetch('/api/files?hours='+encodeURIComponent($('hours').value));const t=await r.text();if(t!==seenFiles){seenFiles=t;refresh()}}catch(e){}}
-try{$('showcalc').checked=localStorage.getItem('showcalc')==='1'}catch(e){}
 drawModels();loadLinks();watchFiles();setInterval(watchFiles,4000);
-/* Поиск по VIN: вставили — сразу показываем (от 6 символов); стёрли — обратно к списку. */
-let vinTimer=null;$('vin').addEventListener('input',()=>{const v=$('vin').value.replace(/[^A-Za-z0-9]/g,'');clearTimeout(vinTimer);
- if(v.length>=6)$('stat').innerHTML=`<b>🔎 Ищу VIN ${esc(v.toUpperCase())}…</b> по всем сохранённым страницам (первый раз — до минуты)`;
- else if(v.length)$('stat').textContent='VIN: введите хотя бы 6 последних знаков';
- if(v.length>=6||!v.length)vinTimer=setTimeout(refresh,250)});
+/* «Машина или VIN»: вставили VIN — ищем сразу; стёрли всё — обратно к списку; марка / модель, год, пробег — Enter. */
+let vinTimer=null,qWasVin=false;$('q').addEventListener('input',()=>{const v=vinOf($('q').value);clearTimeout(vinTimer);
+ if(v){$('stat').innerHTML=`<b>🔎 Ищу VIN ${esc(v)}…</b>`;vinTimer=setTimeout(refresh,250)}
+ else if(qWasVin||!$('q').value.trim())vinTimer=setTimeout(refresh,250);qWasVin=!!v});
+/* Enter в любом поле — «Показать» сразу (не дожидаясь прежнего обновления списка). */
+$('f').addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.tagName==='INPUT'&&e.target.type!=='checkbox'){e.preventDefault();clearTimeout(vinTimer);refresh();loadLinks()}});
+/* Кнопки фильтров (мои ставки, Беру, без фото, модели …) — отзываются сразу: нажатая подсвечивается, список приглушён до ответа. */
+document.addEventListener('click',e=>{const b=e.target.closest('.sortbar button.tab,#modelbtns button,button.tab[onclick^="set"]');if(!b)return;
+ b.classList.toggle('on');b.classList.add('wait');document.body.classList.add('busy')},true);
 </script></body></html>"""
 
 

@@ -98,10 +98,16 @@ chrome.runtime.onMessage.addListener(function (msg, sender, reply) {
   }
   /* Отчёт Carfax (Carfax Online, vin-reports-pro.com, carfax.com) — в программу; ответ — вкладке (заказ закрывает её). */
   if (msg && msg.type === 'carfax' && sender.tab && /^https:\/\/(www\.)?(vin-reports-pro|carfax|carfaxonline|carfaxfordealers)\.com\//.test(sender.url || sender.tab.url || '')) {
+    var cfxTab = sender.tab.id;
     fetch('http://127.0.0.1:8765/api/carfax', { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ vin: msg.vin, url: msg.url, text: msg.text }) })
       .then(function (r) { return r.json(); })
-      .then(function (got) { if (got && got.ok && typeof cfoSignedIn === 'function') { cfoSignedIn(); } reply(got); }, function () { reply({ ok: false }); });
+      .then(function (got) {
+        if (got && got.ok && typeof cfoSignedIn === 'function') { cfoSignedIn(); }
+        /* Копия страницы отчёта — в программу, пока вкладка открыта (ответ вкладке — после: она закроется). */
+        var after = function () { reply(got); };
+        if (got && got.ok) { laCarfaxCopy(cfxTab, msg.vin).then(after, after); } else { after(); }
+      }, function () { reply({ ok: false }); });
     return true;
   }
   /* Вкладка Carfax Online спрашивает: её открыли по кнопке «📄 Carfax»? Какой VIN? */
@@ -133,6 +139,24 @@ chrome.runtime.onMessage.addListener(function (msg, sender, reply) {
   }
   return false;
 });
+
+/* Копия отчёта Carfax: страница целиком (MHTML, как «Сохранить страницу как…» в Chrome) — в программу. Там её видно без входа
+   на Carfax Online (/carfax/<VIN>/copy), и программа печатает из неё PDF. Ничего на сайте не нажимается. */
+function laCarfaxCopy(tabId, vin) {
+  return new Promise(function (done) {
+    var t = setTimeout(done, 30000);
+    var finish = function () { clearTimeout(t); done(); };
+    try {
+      chrome.pageCapture.saveAsMHTML({ tabId: tabId }, function (blob) {
+        if (chrome.runtime.lastError || !blob) { finish(); return; }
+        blob.text().then(function (mhtml) {
+          return fetch('http://127.0.0.1:8765/api/carfax_copy', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-LA': '1' },
+            body: JSON.stringify({ vin: vin, mhtml: mhtml }) });
+        }).then(finish, finish);
+      });
+    } catch (e) { finish(); }
+  });
+}
 
 /* После установки / обновления (⟳) расширения уже открытое окно программы его «не видит», пока вкладку не обновить.
    Подключаемся к нему сами, чтобы ссылки сразу открывались в фоне. */

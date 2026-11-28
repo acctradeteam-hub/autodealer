@@ -32,7 +32,7 @@ PDF_DIR = DATA_DIR / "carfax"
 TEXT_DIR = PDF_DIR / "text"                # полный текст отчётов: <VIN>.txt.gz — смотреть в программе, без сайта
 MAINT_PATH = Path(__file__).resolve().parent.parent / "config" / "maintenance.json"
 DISASTERS_PATH = Path(__file__).resolve().parent.parent / "config" / "disasters.json"
-PARSE_V = 2                                # версия разбора: старые записи с сохранённым текстом пересчитываются сами
+PARSE_V = 3                                # версия разбора: старые записи с сохранённым текстом пересчитываются сами (3 — число ДТП)
 VIN_RE = re.compile(r"[A-HJ-NPR-Z0-9]{17}")
 
 STATES = ("Alabama", "Alaska", "Arizona", "Arkansas", "California", "Colorado", "Connecticut", "Delaware", "Florida", "Georgia",
@@ -134,7 +134,8 @@ def parse(text: str) -> dict:
     if re.search(r"no accidents? or damage reported", low):
         out["accidents"] = 0
     else:
-        m = re.search(r"(\d{1,2})\s+(?:accidents?|damage reports?|accident\s*/\s*damage reports?)\s+reported", t, re.I)
+        # «2 accidents reported» — число в той же строке; не хвост даты («03/17/2017⏎Accident reported» — не 17 ДТП)
+        m = re.search(r"(?<![\d/.,])\b(\d{1,2})[ \t]+(?:accidents?|damage reports?|accident\s*/\s*damage reports?)[ \t]+reported", t, re.I)
         # PDF Carfax: события пронумерованы «Event 1», «Event 2» — это и есть число ДТП / повреждений
         numbered = [int(n) for n in re.findall(r"\bevent\s+(\d{1,2})\b", t, re.I)]
         events = len(re.findall(r"^\s*(?:accident|damage) reported:", t, re.I | re.M))
@@ -699,6 +700,7 @@ def attach(rows: list[dict], engine_of=None) -> None:
     data = load()
     cfg = load_maintenance()
     saved = {p.name[:17] for p in TEXT_DIR.glob("*.txt.gz")} if TEXT_DIR.is_dir() else set()
+    copies = {p.name[:17] for p in COPY_DIR.glob("*.mhtml.gz")} if COPY_DIR.is_dir() else set()
     # Разбор стал подробнее — записи с сохранённым текстом пересчитываем сами (один раз).
     stale = [v for v, r in data.items() if v in saved and r.get("v") != PARSE_V]
     for vin in stale:
@@ -720,6 +722,11 @@ def attach(rows: list[dict], engine_of=None) -> None:
             row["carfax_flags"] = "; ".join(flags(s) if s else rec.get("flags") or [])
             row["carfax_pdf"] = f"/carfax/{vin}.pdf" if rec.get("pdf") and Path(rec["pdf"]).exists() else ""
             row["carfax_saved"] = "1" if vin in saved else ""          # полный отчёт — в программе (/carfax/<VIN>)
+            row["carfax_copy"] = "1" if vin in copies else ""          # страница отчёта с сайта целиком (/carfax/<VIN>/copy)
+            pts, why = score(s, rec.get("hist")) if s else (None, [])
+            row["carfax_score"] = str(pts) if pts is not None else ""     # оценка истории 0–100 и буква — порядок в списке, /carfax_stats
+            row["carfax_grade"] = grade(pts) if pts is not None else ""
+            row["carfax_score_why"] = "; ".join(why) if why else ("чистая история: 1 владелец, без ДТП, сервис" if pts is not None else "")
             points = inspect_points(s)
             if rec.get("stats"):
                 engine = s.get("engine") or (engine_of(row) if engine_of else "")
@@ -824,3 +831,331 @@ details summary{{cursor:pointer;font-weight:600}}a{{color:#2f5597}}.tbl{{overflo
 {('<div class="card"><details><summary>Вся история — ' + str(len(evts)) + ' записей</summary><div class="tbl"><table><tr><th>Дата</th><th>Пробег</th><th>Штат</th><th>Что</th></tr>' + timeline + '</table></div></details></div>') if evts else ''}
 {('<div class="card"><details><summary>Полный текст отчёта</summary><pre>' + esc(text) + '</pre></details></div>') if text else '<div class="card muted">Полного текста нет: отчёт пришёл до версии 2026-11-21 — откройте его на сайте, и он сохранится здесь.</div>'}
 </div></body></html>"""
+
+
+# ---------------------------------------------------------------- копия отчёта с сайта (страница целиком) и PDF
+
+COPY_DIR = PDF_DIR / "page"                 # <VIN>.mhtml.gz — страница отчёта Carfax Online, как её сохранил Chrome
+_PDF_QUEUE: list = []
+_PDF_LOCK = __import__("threading").Lock()
+
+
+def save_copy(vin: str, mhtml: bytes) -> bool:
+    """Страница отчёта с Carfax Online целиком (расширение: chrome.pageCapture, формат MHTML). Смотреть её потом можно
+    без входа на Carfax: /carfax/<VIN>/copy — в том же виде, что на сайте. Сайт часто «выкидывает» — копия остаётся."""
+    vin = str(vin or "").strip().upper()
+    head = bytes(mhtml[:4000]).lower()
+    if not VIN_RE.fullmatch(vin) or len(mhtml) < 2000 or b"multipart/related" not in head:
+        return False
+    COPY_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = COPY_DIR / f"{vin}.mhtml.gz.tmp"
+    tmp.write_bytes(gzip.compress(bytes(mhtml)))
+    tmp.replace(COPY_DIR / f"{vin}.mhtml.gz")
+    return True
+
+
+def has_copy(vin: str) -> bool:
+    return (COPY_DIR / f"{str(vin).upper()}.mhtml.gz").is_file()
+
+
+def copy_html(vin: str) -> str:
+    """Сохранённая страница отчёта → одна HTML-страница без сайта: картинки, стили и шрифты — внутри (data:), скрипты убраны.
+    '' — копии нет."""
+    import base64
+    import email
+    from email import policy
+    from urllib.parse import urljoin
+
+    path = COPY_DIR / f"{str(vin).upper()}.mhtml.gz"
+    if not path.is_file():
+        return ""
+    msg = email.message_from_bytes(gzip.decompress(path.read_bytes()), policy=policy.compat32)
+    page_url = str(msg.get("Snapshot-Content-Location") or "")
+    main, parts = None, {}
+    for part in msg.walk():
+        if part.is_multipart():
+            continue
+        data = part.get_payload(decode=True) or b""
+        kind = part.get_content_type()
+        loc = str(part.get("Content-Location") or "").strip()
+        cid = str(part.get("Content-ID") or "").strip().strip("<>")
+        if kind == "text/html" and main is None:
+            main = (data, part.get_content_charset() or "utf-8", loc or page_url)
+            continue
+        for key in (loc, f"cid:{cid}" if cid else ""):
+            if key:
+                parts[key] = (kind, data)
+    if main is None:
+        return ""
+
+    def data_uri(kind: str, data: bytes) -> str:
+        return f"data:{kind};base64,{base64.b64encode(data).decode('ascii')}"
+
+    def inline_css(css: str, base: str) -> str:
+        def rep(m: re.Match) -> str:
+            url = m.group(2).strip()
+            hit = parts.get(urljoin(base, url)) or parts.get(url)
+            return f"url({data_uri(*hit)})" if hit and not hit[0].startswith("text/css") else m.group(0)
+        return re.sub(r"url\((['\"]?)([^'\")]+)\1\)", rep, css)
+
+    uris = {}
+    for key, (kind, data) in parts.items():
+        if kind == "text/css":
+            data = inline_css(data.decode("utf-8", "replace"), key).encode("utf-8")
+        uris[key] = data_uri(kind, data)
+    body, charset, base = main
+    text = body.decode(charset, "replace")
+    text = re.sub(r"(?is)<script\b.*?</script\s*>", "", text)
+    text = re.sub(r"(?i)\son[a-z]+\s*=\s*(\"[^\"]*\"|'[^']*')", "", text)        # обработчики событий страницы — не нужны
+
+    def rep_attr(m: re.Match) -> str:
+        url = html.unescape(m.group(3))
+        hit = uris.get(url) or uris.get(urljoin(base, url))
+        return f"{m.group(1)}={m.group(2)}{hit}{m.group(2)}" if hit else m.group(0)
+    text = re.sub(r"(?i)\b(src|href|poster)\s*=\s*([\"'])(.*?)\2", rep_attr, text)
+    text = inline_css(text, base)
+    saved = time.strftime("%m/%d/%Y %H:%M", time.localtime(path.stat().st_mtime))
+    bar = ("<div id=\"la-copy\" style=\"position:sticky;top:0;z-index:2147483647;padding:8px 14px;background:#1f3864;color:#fff;"
+           "font:14px/1.4 system-ui,sans-serif\">Копия отчёта Carfax из программы Lot Analyzer — сохранена " + saved +
+           ". Входить на Carfax Online не нужно. Печать или PDF — ⌘P."
+           "<style>@media print{#la-copy{display:none}}</style></div>")
+    if re.search(r"(?i)<body[^>]*>", text):
+        text = re.sub(r"(?i)(<body[^>]*>)", lambda m: m.group(1) + bar, text, count=1)
+    else:
+        text = bar + text
+    # Текст уже раскодирован — объявленная кодировка страницы (бывает windows-1252) больше не верна: везде UTF-8.
+    text = re.sub(r"(?i)<meta[^>]+charset\s*=[^>]*>", "", text)
+    if re.search(r"(?i)<head[^>]*>", text):
+        text = re.sub(r"(?i)(<head[^>]*>)", lambda m: m.group(1) + "<meta charset=\"utf-8\">", text, count=1)
+    else:
+        text = "<meta charset=\"utf-8\">" + text
+    return text
+
+
+def find_chrome() -> str:
+    """Chrome на этом компьютере — печатать копию отчёта в PDF (без окна). LOT_ANALYZER_CHROME — свой путь."""
+    import os
+    import shutil
+    own = os.environ.get("LOT_ANALYZER_CHROME")
+    if own:
+        return own if Path(own).exists() else ""
+    for p in ("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+              str(Path.home() / "Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+              "/Applications/Chromium.app/Contents/MacOS/Chromium", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+              "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"):
+        if Path(p).exists():
+            return p
+    return next((w for w in (shutil.which(n) for n in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser")) if w), "")
+
+
+def make_pdf(vin: str, out_dir: Path | None = None, car: str = "") -> str:
+    """PDF из копии отчёта: Chrome без окна печатает её в data/carfax/<VIN>.pdf; копия файла — в out_dir
+    («Загрузки/Lot Analyzer/Carfax»). Путь к PDF или '' (нет копии / нет Chrome / не вышло)."""
+    import shutil
+    import subprocess
+    import tempfile
+
+    vin = str(vin).upper()
+    page = copy_html(vin)
+    chrome = find_chrome()
+    if not page or not chrome:
+        return ""
+    PDF_DIR.mkdir(parents=True, exist_ok=True)
+    out = PDF_DIR / f"{vin}.pdf"
+    with tempfile.TemporaryDirectory(prefix="la-carfax-") as tmp:
+        src = Path(tmp) / f"{vin}.html"
+        src.write_text(page, encoding="utf-8")
+        target = Path(tmp) / f"{vin}.pdf"
+        cmd = [chrome, "--headless", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--disable-extensions",
+               "--disable-background-networking", "--disable-sync", "--disable-component-update", "--hide-scrollbars",
+               f"--user-data-dir={Path(tmp) / 'profile'}", "--no-pdf-header-footer", "--print-to-pdf-no-header",
+               f"--print-to-pdf={target}", src.as_uri()]
+        if __import__("os").geteuid() == 0:
+            cmd.insert(1, "--no-sandbox")
+        try:
+            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90, check=False)
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        if not target.is_file() or target.stat().st_size < 2000 or not target.read_bytes()[:5].startswith(b"%PDF"):
+            return ""
+        shutil.copyfile(target, out)
+    data = load()
+    rec = data.get(vin)
+    if rec is not None:
+        rec["pdf"] = str(out)
+        PATH.write_text(json.dumps(data, ensure_ascii=False, indent=0), encoding="utf-8")
+        car = car or (rec.get("summary") or {}).get("car", "")
+    if out_dir:
+        try:
+            out_dir.mkdir(parents=True, exist_ok=True)
+            name = re.sub(r"\s+", " ", re.sub(r"[^\w .-]+", "", f"Carfax {car} {vin}")).strip() or f"Carfax {vin}"
+            shutil.copyfile(out, out_dir / f"{name}.pdf")
+        except OSError:
+            pass
+    return str(out)
+
+
+def pdf_later(vin: str, out_dir: Path | None = None) -> None:
+    """PDF — в фоне, по одному (Chrome без окна; «Carfax сам» присылает отчёты каждые 20 с)."""
+    import threading
+
+    with _PDF_LOCK:
+        if any(v == vin for v, _ in _PDF_QUEUE):
+            return
+        _PDF_QUEUE.append((vin, out_dir))
+        if len(_PDF_QUEUE) > 1:
+            return
+
+    def work() -> None:
+        while True:
+            with _PDF_LOCK:
+                if not _PDF_QUEUE:
+                    return
+                vin_, dir_ = _PDF_QUEUE[0]
+            try:
+                make_pdf(vin_, dir_)
+            except Exception:  # Chrome не запустился / файл занят — копия страницы всё равно есть
+                pass
+            with _PDF_LOCK:
+                _PDF_QUEUE.pop(0)
+    threading.Thread(target=work, daemon=True).start()
+
+
+# ---------------------------------------------------------------- оценка истории и итоги торгов
+
+GRADES = ((85, "A"), (70, "B"), (50, "C"), (0, "D"))
+NEUTRAL = 75                                 # машина без Carfax — в порядке списка как «средняя»
+
+
+def score(s: dict, h: dict | None = None) -> tuple[int, list[str]]:
+    """Насколько чистая история по Carfax: 100 — один владелец, без ДТП, с сервисом. Что сняло баллы — списком
+    (подсказка в окне). Баллы — предположение по опыту рынка; проверка по вашим итогам — страница /carfax_stats."""
+    pts, why = 100, []
+
+    def minus(n: int, text: str) -> None:
+        nonlocal pts
+        pts -= n
+        why.append(f"−{n} {text}")
+    if s.get("title"):
+        minus(60, "титул: " + ", ".join(s["title"]))
+    if s.get("structural"):
+        minus(35, "повреждение рамы / кузова")
+    if s.get("airbags"):
+        minus(20, "срабатывали подушки")
+    if s.get("rollback"):
+        minus(35, "проблема с пробегом")
+    acc = s.get("accidents") or 0
+    if acc:
+        sev = s.get("severity") or []
+        n = 10 + 7 * (min(acc, 4) - 1) + (15 if "сильное" in sev else 7 if "среднее" in sev else 0)
+        minus(n, f"ДТП / повреждений: {acc}" + (f" ({', '.join(sev)})" if sev else ""))
+    owners = s.get("owners")
+    if owners and owners >= 2:
+        minus({2: 3, 3: 7}.get(owners, 12), f"владельцев: {owners}")
+    usage = set(s.get("usage") or [])
+    if "аренда" in usage:
+        minus(8, "была в аренде")
+    if usage & {"такси", "коммерческая"}:
+        minus(8, "коммерческое использование")
+    if "флит" in usage:
+        minus(4, "флит")
+    svc = s.get("service")
+    if svc == 0:
+        minus(8, "сервисных записей нет")
+    elif svc is not None and svc < 5:
+        minus(4, f"сервисных записей мало: {svc}")
+    if (h or {}).get("flood"):
+        minus(25, "была в районе наводнения")
+    if s.get("salt"):
+        minus(4, "жила в штатах с солью на дорогах")
+    return max(0, min(100, pts)), why
+
+
+def grade(points: int) -> str:
+    return next(g for lim, g in GRADES if points >= lim)
+
+
+def results_join(history: dict[str, dict], kbb_log: dict[str, dict] | None = None, data: dict | None = None) -> list[dict]:
+    """Машины с Carfax, у которых уже есть итог торгов (после того, как взяли Carfax): оценка, цена, доля от KBB и MMR."""
+    data = load() if data is None else data
+    kbb_log = kbb_log or {}
+    by_vin: dict[str, list] = {}
+    for rec in history.values():
+        if rec.get("vin") in data and rec.get("outcome") in ("Sold", "No Sale", "If", "IF", "Not Sold", "нет продажи"):
+            by_vin.setdefault(rec["vin"], []).append(rec)
+    out = []
+    for vin, recs in by_vin.items():
+        c = data[vin]
+        since = dt.date.fromtimestamp(float(c.get("at") or 0) - 21 * 86400).isoformat()
+        recs = sorted((r for r in recs if r.get("date", "") >= since), key=lambda r: r.get("date", ""))
+        if not recs:
+            continue
+        r = recs[-1]
+        pts, why = score(c.get("summary") or {}, c.get("hist"))
+
+        def num(x):
+            try:
+                return float(str(x).replace(",", "").replace("$", ""))
+            except ValueError:
+                return None
+        price = num(r.get("price")) if r.get("outcome") == "Sold" else None
+        kbb = num(r.get("kbb")) or num((kbb_log.get(vin) or {}).get("kbb"))
+        mmr = num(r.get("mmr"))
+        s = c.get("summary") or {}
+        out.append({"vin": vin, "date": r.get("date", ""), "auction": r.get("auction", ""), "car": " ".join(str(r.get(k) or "") for k in ("year", "make", "model")),
+                    "sold": r.get("outcome") == "Sold", "price": price, "kbb_share": price / kbb if price and kbb else None,
+                    "mmr_share": price / mmr if price and mmr else None, "score": pts, "grade": grade(pts),
+                    "accidents": s.get("accidents") or 0, "owners": s.get("owners"), "rental": "аренда" in (s.get("usage") or []),
+                    "service": s.get("service"), "heavy": bool(re.search(r"major|structural|frame|title", r.get("remarks") or "", re.I))})
+    return out
+
+
+def stats_page(joined: list[dict], total_reports: int) -> str:
+    """Страница /carfax_stats: влияет ли Carfax на цену продажи на ваших торгах — по оценке и по признакам."""
+    esc = html.escape
+
+    def med(xs):
+        xs = [x for x in xs if x is not None]
+        return statistics.median(xs) if xs else None
+
+    def row(label: str, items: list[dict]) -> str:
+        n = len(items)
+        sold = [x for x in items if x["sold"]]
+        share = med([x["kbb_share"] for x in sold])
+        mshare = med([x["mmr_share"] for x in sold])
+        price = med([x["price"] for x in sold])
+        note = " (мало — вывод рано)" if len(sold) < 10 else ""
+        return (f"<tr><td>{esc(label)}</td><td class='n'>{n}</td><td class='n'>{len(sold)}{f' ({len(sold) / n:.0%})' if n else ''}</td>"
+                f"<td class='n'>{f'${price:,.0f}' if price else '—'}</td><td class='n'>{f'{share:.2f}' if share else '—'}</td>"
+                f"<td class='n'>{f'{mshare:.2f}' if mshare else '—'}</td><td class='muted'>{note}</td></tr>")
+    def money(v: float) -> str:
+        return f"${v:,.0f}"
+
+    def ratio(v: float | None) -> str:
+        return f"{v:.2f}" if v else "—"
+    clean = [x for x in joined if not x["heavy"]]
+    groups = [(f"Carfax {g}", [x for x in clean if x["grade"] == g]) for g in "ABCD"]
+    groups += [("без ДТП", [x for x in clean if not x["accidents"]]), ("ДТП 1+", [x for x in clean if x["accidents"]]),
+               ("1 владелец", [x for x in clean if x["owners"] == 1]), ("2 владельца", [x for x in clean if x["owners"] == 2]),
+               ("3+ владельца", [x for x in clean if (x["owners"] or 0) >= 3]), ("была в аренде", [x for x in clean if x["rental"]]),
+               ("сервис 10+ записей", [x for x in clean if (x["service"] or 0) >= 10]), ("сервис < 5 записей", [x for x in clean if (x["service"] or 0) < 5])]
+    table = "".join(row(label, items) for label, items in groups)
+    cars = "".join(f"<tr><td>{esc(x['date'])}</td><td>{esc(x['auction'])}</td><td>{esc(x['car'])}</td><td>{esc(x['grade'])} {x['score']}</td>"
+                   f"<td class='n'>{money(x['price']) if x['price'] else 'не продана'}</td>"
+                   f"<td class='n'>{ratio(x['kbb_share'])}</td>"
+                   f"<td>{'⚠ тяжёлые замечания' if x['heavy'] else ''}</td></tr>"
+                   for x in sorted(joined, key=lambda x: x["date"], reverse=True)[:200])
+    return f"""<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Carfax и цена продажи</title><style>body{{font:15px/1.45 system-ui,-apple-system,sans-serif;margin:0;background:#f6f6f3;color:#1c1c1a}}
+main{{max-width:1100px;margin:0 auto;padding:16px}}table{{border-collapse:collapse;width:100%;background:#fff;font-size:13px;margin:8px 0 18px}}
+th,td{{border-bottom:1px solid #e2e2dc;padding:5px 7px;text-align:left}}td.n{{text-align:right;white-space:nowrap}}.muted{{color:#62625c;font-size:13px}}
+@media (prefers-color-scheme:dark){{body{{background:#151514;color:#ececea}}table{{background:#1f1f1d}}th,td{{border-color:#34342f}}}}</style></head>
+<body><main><h2>Carfax и цена продажи на ваших торгах</h2>
+<p class="muted">Отчётов Carfax в программе: {total_reports}. С итогом торгов после Carfax: {len(joined)} (без тяжёлых замечаний аукциона — {len(clean)}).
+Оценка Carfax: 100 — один владелец, без ДТП, с сервисом; A — 85+, B — 70–84, C — 50–69, D — ниже 50. «Цена ÷ KBB» и «цена ÷ MMR» — медиана у проданных.
+Машины с тяжёлыми замечаниями аукциона (Major …, рама, титул) в сравнение не входят: там цену решают они, а не Carfax.
+Когда в каждой строке наберётся 10+ продаж, разница между A и C/D — это то, сколько Carfax на самом деле стоит на торгах; тогда её можно
+вписать в расчёт цены продажи.</p>
+<table><thead><tr><th>Группа</th><th>Машин</th><th>Продано</th><th>Цена (медиана)</th><th>Цена ÷ KBB</th><th>Цена ÷ MMR</th><th></th></tr></thead><tbody>{table}</tbody></table>
+<h3>Машины</h3><table><thead><tr><th>Торги</th><th>Аукцион</th><th>Машина</th><th>Carfax</th><th>Цена</th><th>÷ KBB</th><th></th></tr></thead><tbody>{cars or '<tr><td colspan=7 class=muted>Пока ни одна машина с Carfax не прошла торги — появятся после ближайших торгов.</td></tr>'}</tbody></table>
+</main></body></html>"""

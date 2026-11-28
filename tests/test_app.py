@@ -20,6 +20,7 @@ from lot_analyzer import app
 from lot_analyzer.bid import load_costs
 from lot_analyzer import inspection as _inspection
 from lot_analyzer import carfax
+from unittest import mock
 
 # Общие тесты списка на осмотр — на машинах любых площадок; правило «только куда ездите» — в VisitPlacesTest.
 _REAL_VISIT_PLACES = _inspection.VISIT_PLACES
@@ -254,7 +255,7 @@ class PhotoOpensLotTest(unittest.TestCase):
         self.assertIn('href="${esc(x.lot_url||x.photo_main_url)}" target="_blank"', cell)   # ссылка на лот; нет лота — на фото
         self.assertIn("Открыть лот ↗", cell)                                              # подпись при наведении
         self.assertIn('class="thumbl nopic" href="${esc(x.lot_url)}"', cell)               # «нет фото» — тоже на лот
-        self.assertIn('class="lotbtn"', page)
+        self.assertNotIn('title="Открыть эту машину на аукционе', page)                   # отдельной кнопки «Открыть лот» нет (28.11): лот — по фото
         handler = page.split("document.addEventListener('click',e=>{")[1].split("},true);")[0]
         self.assertIn('a[target="_blank"]', handler)                                       # фото — тоже соседней вкладкой в фоне
 
@@ -666,7 +667,7 @@ class AgentAutoTest(unittest.TestCase):
                 self.assertIn("Nothing to do now", urllib.request.urlopen(base + "/agent/cg").read().decode("utf-8"))
         finally:
             server.shutdown()
-        for part in ("function agentBlock(s,A)", "🤖 Muse сам", "авто раз в день", "agentRun('cg',MKT)", "/agent/cg", "CG_SHORTCUT", "type:'agent-tick'"):
+        for part in ("function agentBlock(s,A)", "🤖 Muse — сам (авто)", "авто раз в день", "agentRun('cg',MKT)", "/agent/cg", "CG_SHORTCUT", "type:'agent-tick'"):
             self.assertIn(part, app.PAGE)
 
     def test_extension_muse(self) -> None:
@@ -3634,3 +3635,146 @@ class NotesBackgroundTest(unittest.TestCase):
         self.assertNotRegex(js, r"(?i)place ?bid|bid early")                         # ставок заметки не касаются
         from lot_analyzer import remote
         self.assertIn("notes-bg", remote.COMMANDS)
+
+
+class Window1128Test(unittest.TestCase):
+    """Окно 28.11: одно поле «Машина или VIN», Enter, «🔋 Гибриды», без «MP = потолок» и 15000; MMR — ссылка; Carfax — оценка и копия."""
+
+    def test_vin_or_car_field(self) -> None:
+        self.assertEqual(app.looks_like_vin(" 1hgcv1f10ja000001 "), "1HGCV1F10JA000001")
+        self.assertEqual(app.looks_like_vin("A000001"), "A000001")                # хвост VIN
+        for text in ("RAV4", "4Runner", "ES350", "honda civic", "2015", "CX-5", "F-150", "camry 150000", "Model3"):
+            self.assertEqual(app.looks_like_vin(text), "", text)
+        page = app.PAGE
+        self.assertIn("Машина или VIN", page)
+        self.assertNotIn('id="vin"', page)
+        self.assertIn("vin:vinOf($('q').value)", page)
+        self.assertIn("e.key==='Enter'", page)                                     # Enter — поиск сразу
+        self.assertIn("🔋 Гибриды", page)
+        self.assertNotIn(">MP = потолок<", page)
+        self.assertNotIn('value="15000"', page)
+        self.assertNotIn('id="showcalc"', page)
+        self.assertIn("refreshCtl.abort()", page)                                  # новое нажатие не ждёт прежний ответ
+        self.assertIn("✕ Снять все отметки", page)
+        self.assertIn("🤖 Facebook — сам", page)
+        self.assertIn("function mmrOpen(a)", page)
+        self.assertIn("https://mmr.manheim.com/", page)
+
+    def test_hybrid_and_vin_from_q_on_server(self) -> None:
+        tmp = Path(tempfile.mkdtemp())
+        shutil.copy(FIXTURES / "carmax_watchlist.html", tmp / "CarMax_Member_Dashboard_2026-09-29_1430.html")
+        server = ThreadingHTTPServer(("127.0.0.1", 0), app.make_handler([tmp], COSTS, app.PageCache()))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        get = lambda qs: json.loads(urllib.request.urlopen(base + "/api/rows?" + qs).read())
+        try:
+            d = get("q=1HGCR2F30FA107196")                                        # VIN — в поле «Машина»
+            self.assertEqual((d["vin_search"], [r["vin"] for r in d["rows"]]), ("1HGCR2F30FA107196", ["1HGCR2F30FA107196"]))
+            rows = get("passed=1&hybrid=1&hours=100000")["rows"]
+            from lot_analyzer.bid import is_hybrid
+            self.assertTrue(all(is_hybrid(r) for r in rows))
+        finally:
+            server.shutdown()
+            shutil.rmtree(tmp)
+
+    def test_cached_returns_old_value_and_recounts_in_background(self) -> None:
+        calls = []
+        app._SLOW_CACHE["t1128"] = (time.time() - 1000, "старое")
+        try:
+            def make():
+                calls.append(1)
+                time.sleep(0.2)
+                return "новое"
+            t0 = time.time()
+            self.assertEqual(app.cached("t1128", 10, make), "старое")             # сразу, не ждёт пересчёта
+            self.assertLess(time.time() - t0, 0.15)
+            for _ in range(40):
+                if app._SLOW_CACHE["t1128"][1] == "новое":
+                    break
+                time.sleep(0.05)
+            self.assertEqual(app.cached("t1128", 10, make), "новое")
+            self.assertEqual(len(calls), 1)
+        finally:
+            app._SLOW_CACHE.pop("t1128", None)
+
+    def test_carfax_accidents_date_not_count_and_score(self) -> None:
+        text = ("2016 Honda Civic LX\nCARFAX 1-Owner Vehicle\nPersonal Vehicle\n13 Service History Records\n"
+                "Accident / Damage History\nEvent 1\n\n03/17/2017\n\nAccident reported: minor damage\nVehicle involved in a rear-end collision\n")
+        s = carfax.parse(text)
+        self.assertEqual(s["accidents"], 1)                                        # не «17» из даты 03/17/2017
+        pts, why = carfax.score(s)
+        self.assertEqual((pts, carfax.grade(pts)), (90, "A"))
+        self.assertIn("ДТП", why[0])
+        bad = carfax.score({"accidents": 2, "severity": ["среднее"], "owners": 4, "usage": ["аренда"], "title": ["salvage"]})[0]
+        self.assertEqual(carfax.grade(bad), "D")
+        # порядок: при прибыли в одном шаге ($250) выше — лучший Carfax
+        a = {"group": "popular", "calc_profit_market_usd": "1010", "carfax_score": "95"}
+        b = {"group": "popular", "calc_profit_market_usd": "1180", "carfax_score": "40"}
+        c = {"group": "popular", "calc_profit_market_usd": "2000"}
+        with mock.patch.object(app, "list_tier", return_value=0):
+            self.assertEqual([x["calc_profit_market_usd"] for x in sorted([b, a, c], key=app.list_order)], ["2000", "1010", "1180"])
+
+    def test_carfax_copy_page_and_pdf_queue(self) -> None:
+        vin = "19XFC2F78GE000001"
+        png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+        mhtml = ("From: <Saved by Blink>\r\nSnapshot-Content-Location: https://www.carfaxonline.com/vhr/" + vin + "\r\nMIME-Version: 1.0\r\n"
+                 "Content-Type: multipart/related;\r\n\ttype=\"text/html\";\r\n\tboundary=\"----B\"\r\n\r\n\r\n------B\r\n"
+                 "Content-Type: text/html\r\nContent-Transfer-Encoding: quoted-printable\r\nContent-Location: https://www.carfaxonline.com/vhr/" + vin + "\r\n\r\n"
+                 "<html><head><meta http-equiv=3D\"Content-Type\" content=3D\"text/html; charset=3Dwindows-1252\"><link rel=3D\"stylesheet\" href=3D\"/s.css\"></head>"
+                 "<body onload=3D\"steal()\"><img src=3D\"https://www.carfaxonline.com/i/logo.png\"><h1>CARFAX Vehicle History Report</h1>"
+                 "<p>2016 HONDA CIVIC =C2=B7 " + vin + "</p>" + "<p>No accidents or damage reported to CARFAX</p>" * 30 +
+                 "<script>steal()</script></body></html>\r\n------B\r\nContent-Type: text/css\r\nContent-Location: https://www.carfaxonline.com/s.css\r\n\r\n"
+                 "h1{color:#1f4e9c;background:url(/i/logo.png)}\r\n------B\r\nContent-Type: image/png\r\nContent-Transfer-Encoding: base64\r\n"
+                 "Content-Location: https://www.carfaxonline.com/i/logo.png\r\n\r\n" + png + "\r\n------B--\r\n")
+        had = carfax.has_copy(vin)
+        try:
+            self.assertFalse(carfax.save_copy(vin, b"not a page"))
+            self.assertTrue(carfax.save_copy(vin, mhtml.encode("ascii")))
+            page = carfax.copy_html(vin)
+            self.assertIn("Копия отчёта Carfax", page)
+            self.assertIn("2016 HONDA CIVIC · " + vin, page)                       # кодировка — UTF-8
+            self.assertNotIn("<script", page.lower())
+            self.assertNotIn("onload", page)
+            self.assertIn('src="data:image/png;base64,', page)
+            self.assertIn('href="data:text/css;base64,', page)
+            self.assertNotIn("windows-1252", page)
+            server = ThreadingHTTPServer(("127.0.0.1", 0), app.make_handler([Path(tempfile.mkdtemp())], COSTS, app.PageCache()))
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            base = f"http://127.0.0.1:{server.server_address[1]}"
+            try:
+                r = urllib.request.urlopen(base + f"/carfax/{vin}/copy")
+                self.assertIn("default-src 'none'", r.headers["Content-Security-Policy"])   # чужая страница — без скриптов
+                self.assertIn("CARFAX Vehicle History Report", r.read().decode("utf-8"))
+                with self.assertRaises(urllib.error.HTTPError):
+                    urllib.request.urlopen(urllib.request.Request(base + "/api/carfax_copy", data=b"{}", headers={"Content-Type": "application/json"}))
+                with mock.patch.object(carfax, "pdf_later") as later:
+                    out = json.loads(urllib.request.urlopen(urllib.request.Request(base + "/api/carfax_copy", data=json.dumps({"vin": vin, "mhtml": mhtml}).encode(),
+                                                                                headers={"Content-Type": "application/json", "X-LA": "1"})).read())
+                    self.assertTrue(out["ok"])
+                    later.assert_called_once()
+                st = urllib.request.urlopen(base + "/carfax_stats").read().decode("utf-8")
+                self.assertIn("Carfax и цена продажи", st)
+            finally:
+                server.shutdown()
+            with mock.patch.object(carfax, "find_chrome", return_value=""):
+                self.assertEqual(carfax.make_pdf(vin), "")                          # нет Chrome — копия есть, PDF нет
+        finally:
+            if not had:
+                (carfax.COPY_DIR / f"{vin}.mhtml.gz").unlink(missing_ok=True)
+        ext = ROOT / "tools" / "kbb_extension"
+        self.assertIn("pageCapture", json.loads((ext / "manifest.json").read_text(encoding="utf-8"))["permissions"])
+        self.assertIn("chrome.pageCapture.saveAsMHTML", (ext / "background.js").read_text(encoding="utf-8"))
+
+    def test_mmr_explain_matches_estimate_and_page(self) -> None:
+        from lot_analyzer import flip
+        obs = {"cars": {f"2T1BURHE0KC{100000 + i}": {"y": 2019, "make": "toyota", "model": "corolla", "trim": "le", "miles": 40000 + i * 5000,
+                                                     "mmr": 14000 - i * 400, "cr": "3.5", "day": "2026-11-20"} for i in range(5)}, "files": {}}
+        idx = flip.index(obs)
+        est, n, how = flip.estimate(2019, "Toyota", "Corolla", "LE", "52000", idx)
+        got = flip.explain(2019, "Toyota", "Corolla", "LE", "52000", idx)
+        self.assertEqual((round(got["value"]), len(got["comps"]), got["how"]), (round(est), n, how))
+        self.assertAlmostEqual(sum(c["w"] for c in got["comps"]), 100, delta=0.5)
+        page = flip.mmr_page({"vin": "2T1BURHE0KC999999", "year": "2019", "make": "Toyota", "model": "Corolla", "trim": "LE", "odometer_miles": "52000"}, idx)
+        self.assertIn("Открыть Manheim MMR", page)
+        self.assertIn("2T1BURHE0KC100001", page)                                    # похожая — с VIN, проверить на MMR
+        self.assertIn(f"≈ MMR ${est:,.0f}", page)

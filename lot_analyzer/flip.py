@@ -116,13 +116,22 @@ def index(obs: dict) -> dict[tuple[str, str], list[dict]]:
 
 def estimate(year, make: str, model: str, trim: str, miles, idx: dict, exclude: str = "", min_comps: int = 3) -> tuple[float | None, int, str]:
     """MMR ≈ по похожим машинам: (значение, сколько похожих, как подобраны)."""
+    got = explain(year, make, model, trim, miles, idx, exclude, min_comps)
+    return got["value"], len(got["comps"]), got["how"]
+
+
+def explain(year, make: str, model: str, trim: str, miles, idx: dict, exclude: str = "", min_comps: int = 3) -> dict:
+    """То же, что estimate, с подробностями для страницы /mmr: какие машины из выгрузок Manheim взяты, их MMR, пересчёт
+    на год и пробег этой машины, вес каждой (ближе по пробегу — больше), наклон «−% на 1000 миль»."""
+    out = {"value": None, "how": "", "comps": [], "slope": None, "group": 0}
     try:
         y, mi = int(str(year)[:4]), float(parse_money(miles) or 0)
     except ValueError:
-        return None, 0, ""
+        return out
     if mi < 1000:                                         # пробег не указан («1») — не оцениваем
-        return None, 0, ""
+        return out
     group = [o for o in idx.get((_make(make), _model(model)), []) if abs(o["miles"] - mi) <= 60000]   # похожие по пробегу
+    out["group"] = len(group)
     trim = str(trim or "").strip().lower()
     levels = (("тот же год и комплектация", lambda o: o["y"] == y and trim and o["trim"] == trim),
               ("тот же год", lambda o: o["y"] == y),
@@ -141,8 +150,66 @@ def estimate(year, make: str, model: str, trim: str, miles, idx: dict, exclude: 
                 slope = max(-0.01, min(0.0, sum((x - mx) * (v - my) for x, v in zip(xs, ys)) / sxx))
         adj = [v + slope * (mi / 1000 - x) for x, v in zip(xs, ys)]
         weights = [1 / (1 + abs(mi / 1000 - x) / 20) for x in xs]
-        return math.exp(sum(a * w for a, w in zip(adj, weights)) / sum(weights)), len(comp), label
-    return None, 0, ""
+        value = math.exp(sum(a * w for a, w in zip(adj, weights)) / sum(weights))
+        total = sum(weights)
+        out.update(value=value, how=label, slope=slope,
+                   comps=sorted(({**o, "adj": round(math.exp(a)), "w": round(w / total * 100, 1)} for o, a, w in zip(comp, adj, weights)),
+                                key=lambda c: -c["w"]))
+        return out
+    return out
+
+
+MMR_SITE = "https://mmr.manheim.com/"
+
+
+def mmr_page(row: dict, idx: dict, min_comps: int = 3) -> str:
+    """Страница /mmr: как посчитана прикидка MMR у этой машины и кнопка «Открыть Manheim MMR» (VIN копируется — вставьте ⌘V).
+    Сам сайт Manheim программа не открывает и не заполняет: по правилам Manheim — только вы."""
+    import html
+    esc = html.escape
+    vin = str(row.get("vin") or "").upper()
+    car = " ".join(str(row.get(k) or "") for k in ("year", "make", "model", "trim")).strip()
+    miles = parse_money(row.get("odometer_miles")) or 0
+    got = explain(row.get("year"), row.get("make", ""), row.get("model", ""), row.get("trim", ""), row.get("odometer_miles"), idx, min_comps=min_comps)
+    exact = parse_money(row.get("mmr_adjusted_usd"))
+    rows = "".join(
+        f"<tr><td>{c['y']}</td><td>{esc(c.get('trim') or '')}</td><td class='n'>{c['miles']:,}</td><td class='n'>${c['mmr']:,}</td>"
+        f"<td class='n'>${c['adj']:,}</td><td class='n'>{c['w']}%</td><td>{esc(c.get('cr') or '')}</td><td>{esc(c.get('day') or '')}</td>"
+        f"<td class='vin'>{esc(c['vin'])} <button type='button' onclick=\"cp('{esc(c['vin'])}')\">копировать</button></td></tr>"
+        for c in got["comps"])
+    slope = f"{got['slope'] * 100:.2f}% на 1000 миль" if got["slope"] is not None else ""
+    if got["value"]:
+        how = (f"<p><b>≈ MMR ${got['value']:,.0f}</b> — по {len(got['comps'])} похожим машинам из ваших выгрузок Manheim ({esc(got['how'])}; "
+               f"в выгрузках этой модели в пределах ±60 тыс. миль — {got['group']}). Каждая пересчитана на год (6% за год) и пробег "
+               f"этой машины ({esc(slope)}), среднее — с весом: чем ближе пробег, тем больше вес. Точность обычно ±15%.</p>")
+    else:
+        how = (f"<p>Прикидки нет: в выгрузках Manheim (CSV в «Загрузках», за 90 дней) меньше {min_comps} похожих машин "
+               f"(эта модель, год ±1, пробег ±60 тыс.). Найдено этой модели: {got['group']}.</p>")
+    table = (f"<table><thead><tr><th>Год</th><th>Комплектация</th><th>Пробег</th><th>MMR в выгрузке</th><th>На эту машину</th><th>Вес</th>"
+             f"<th>CR</th><th>Выгрузка</th><th>VIN (проверить на MMR)</th></tr></thead><tbody>{rows}</tbody></table>") if rows else ""
+    return f"""<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MMR — {esc(car)}</title><style>body{{font:15px/1.45 system-ui,-apple-system,sans-serif;margin:0;background:#f6f6f3;color:#1c1c1a}}
+main{{max-width:1100px;margin:0 auto;padding:16px}}table{{border-collapse:collapse;width:100%;background:#fff;font-size:13px}}
+th,td{{border-bottom:1px solid #e2e2dc;padding:5px 7px;text-align:left}}td.n{{text-align:right;white-space:nowrap}}td.vin{{font-family:ui-monospace,Menlo,monospace;font-size:12px}}
+.big{{display:inline-block;margin:6px 8px 6px 0;padding:9px 16px;border:0;border-radius:8px;background:#2f5597;color:#fff;font:inherit;font-weight:600;cursor:pointer}}
+.muted{{color:#62625c;font-size:13px}}input{{font:inherit;padding:7px 9px;border:1px solid #ccc;border-radius:8px;width:120px}}#st{{color:#1f6f43;font-weight:600}}
+@media (prefers-color-scheme:dark){{body{{background:#151514;color:#ececea}}table{{background:#1f1f1d}}th,td{{border-color:#34342f}}input{{background:#151514;color:#ececea}}}}</style></head>
+<body><main><h2>MMR: {esc(car)}</h2><p class="muted">VIN <b>{esc(vin)}</b> · пробег {miles:,.0f} mi{f" · MMR со страницы аукциона / вписанный: <b>${exact:,.0f}</b>" if exact else ""}</p>
+<p><button type="button" class="big" onclick="openMmr()">Открыть Manheim MMR ↗</button><span id="st"></span><br>
+<span class="muted">Откроется mmr.manheim.com (нужен ваш вход в Manheim), VIN этой машины уже скопирован — вставьте его в поле VIN (⌘V),
+укажите пробег {miles:,.0f}. Программа сайт Manheim не заполняет — по правилам Manheim это делаете вы.</span></p>
+<p>Точный MMR (Adjusted, для этого пробега) — впишите сюда, он заменит прикидку в расчёте:
+<input id="mmr" inputmode="numeric" placeholder="MMR, $"> <button type="button" onclick="save()">Сохранить</button> <span id="sv" class="muted"></span></p>
+{how}{table}
+<p class="muted">Прикидка — по выгрузкам поиска Manheim (CSV), которые вы сохраняете в «Загрузки»: в них у каждой машины есть MMR.
+Больше выгрузок — точнее. Кнопка «копировать» у машины — её VIN, чтобы проверить на MMR и её.</p></main>
+<script>
+async function cp(v){{try{{await navigator.clipboard.writeText(v);document.getElementById('st').textContent=' VIN '+v+' скопирован'}}catch(e){{prompt('Скопируйте VIN (⌘C):',v)}}}}
+async function openMmr(){{await cp({json.dumps(vin)});window.open({json.dumps(MMR_SITE)},'_blank')}}
+async function save(){{const v=document.getElementById('mmr').value.replace(/[$,\s]/g,'');
+ const r=await fetch('/api/mmr',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{vin:{json.dumps(vin)},usd:v}})}});
+ const d=await r.json();document.getElementById('sv').textContent=d.ok?'сохранено — обновите окно программы':'не сохранилось'}}
+</script></body></html>"""
 
 
 # ---------------------------------------------------------------- перепродажа
