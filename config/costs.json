@@ -210,6 +210,8 @@
   "plan": {"prep_days": 3, "sale_days_by_kbb": [[8000, 7], [12000, 10], [99999999, 14]], "floor_ratio": 0.6, "reg227_market_discount": 0.06},
   "_inspect_major_defects": "Лоты CarMax с «Major Engine / Transmission Defect» часто исправны (Civic 2015, Kia Sportage). true — считать два потолка (дефект не подтвердился / подтвердился) и помечать «ЛИЧНЫЙ ОСМОТР»; false — сразу закладывать ремонт.",
   "inspect_major_defects": true,
+  "_auto_requests": "Сами (автопилоты, «KBB на неделю», пачка 15+5+5+5, звёздочка на CarMax, «Carfax сам») KBB и Carfax не запрашиваются для машин с пробегом больше max_miles. Кнопками у машины — можно всегда.",
+  "auto_requests": {"max_miles": 170000},
   "_carfax_auto": "Carfax сам: каждой машине, у которой есть KBB (вручную, пачкой, «KBB на неделю» — при любой цене), расширение по очереди открывает отчёт на Carfax Online (по одной, в фоне, не больше per_day за сутки). on: false — выключить.",
   "carfax_auto": {"on": true, "per_day": 300},
   "_manheim_flip": "Опт на Manheim (flip.py): купить на CarMax и сдать на Manheim. target — площадка («цена ÷ MMR» берётся из ваших итогов по ней; sale_to_mmr — задать вручную). Сборы продавца Manheim (sell_fee_tiers: [до цены, $]), CR, доставка на Manheim, подготовка — ПРЕДПОЛОЖЕНИЕ, сверьте со своей сеткой сборов Manheim. reserve_pct — резерв от выручки; min_profit_usd — сколько должно остаться; use_recon — вычитать ремонт по замечаниям CarMax (как в основном расчёте). MMR-прикидка — по выгрузкам Manheim за obs_days дней, не меньше min_comps похожих.",

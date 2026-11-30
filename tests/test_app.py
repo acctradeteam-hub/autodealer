@@ -3815,3 +3815,40 @@ class KbbFilterTest(unittest.TestCase):
         self.assertNotIn('id="kbb" ', page)
         self.assertIn("kbb1:$('kbb1').value,kbb2:$('kbb2').value", page)
         self.assertIn("['kbb','KBB ↑ (от дешёвых)']", page)
+
+
+class AutoMilesRuleTest(unittest.TestCase):
+    """Правило (30.11): пробег больше 170 000 миль — KBB и Carfax сами не запрашиваются; кнопками у машины — можно."""
+
+    def test_over_170k_skipped_by_all_automatic_requests(self) -> None:
+        costs = load_costs(COSTS)
+        self.assertEqual(app.auto_max_miles(costs), 170000)
+        tmp = Path(tempfile.mkdtemp())
+        shutil.copy(FIXTURES / "carmax_watchlist.html", tmp / "CarMax_Member_Dashboard_2026-09-29_1430.html")
+        rows = app.search_rows(app.find_pages([tmp], 24), app.PageCache(), costs, "", archive=True)
+        over = [r for r in rows if (app.parse_money(r.get("odometer_miles")) or 0) > 170000]
+        under = [r for r in rows if 0 < (app.parse_money(r.get("odometer_miles")) or 0) <= 170000]
+        self.assertTrue(over and under)                                          # в образце есть машины с пробегом больше 170 000
+        self.assertTrue(all("170,000" in r["auto_skip"] for r in over))
+        self.assertFalse(any(r["auto_skip"] for r in under))
+        lower = app.search_rows(app.find_pages([tmp], 24), app.PageCache(), {**costs, "auto_requests": {"max_miles": 400000}}, "", archive=True)
+        self.assertFalse(any(r["auto_skip"] for r in lower))                     # порог — из costs.json
+        shutil.rmtree(tmp)
+        car = {"vin": "1HGCV1F10JA000001", "year": "2018", "make": "Honda", "model": "Civic", "odometer_miles": "182000", "popular": "да",
+               "no_photos": "да", "all_in": "1", "kbb_private_party_usd": "", "auto_skip": "пробег больше 170,000 миль"}
+        self.assertFalse(app.kbb_week_pool(car))                                 # «KBB на неделю» / Civic-Corolla — все, кроме 170k+
+        self.assertTrue(app.kbb_week_pool({**car, "auto_skip": ""}))
+        self.assertEqual(app.auto_kbb_cars([car], costs), [])                    # популярные без фото — KBB сам
+        with_kbb = {**car, "kbb_private_party_usd": "9000"}
+        self.assertFalse(app.carfax_auto_pool(with_kbb))                          # «Carfax сам»
+        self.assertTrue(app.carfax_auto_pool({**with_kbb, "auto_skip": ""}))
+        self.assertEqual(app.carfax_auto_summary([with_kbb], costs)["kbb"], 0)
+        with mock.patch.object(app, "FAVORITES_PATH", Path(tempfile.mkdtemp()) / "fav.json"):   # звёздочка на CarMax → KBB-автопилот
+            got = app.add_favorites([{"vin": "1HGCV1F10JA000001", "title": "2018 Honda Civic LX", "miles": "182,000"},
+                                     {"vin": "1HGCV1F10JA000002", "title": "2018 Honda Civic LX", "miles": "82,000"}], costs)
+        self.assertEqual(got["need_kbb"], 1)
+        page = app.PAGE
+        self.assertIn("170k+: KBB и Carfax — вручную", page)
+        self.assertIn("с пробегом больше 170 000 миль", page)                     # пачка 15+5+5+5 их не берёт
+        self.assertIn('onsubmit="event.preventDefault();searchNow()"', page)      # Enter / «Показать» — поиск сразу, с отметкой
+        self.assertIn("найдено ${n}", page)
