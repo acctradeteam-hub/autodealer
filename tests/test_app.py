@@ -3778,3 +3778,40 @@ class Window1128Test(unittest.TestCase):
         self.assertIn("Открыть Manheim MMR", page)
         self.assertIn("2T1BURHE0KC100001", page)                                    # похожая — с VIN, проверить на MMR
         self.assertIn(f"≈ MMR ${est:,.0f}", page)
+
+
+class KbbFilterTest(unittest.TestCase):
+    """Поле «KBB» в окне — фильтр «KBB от / до» (30.11): раньше оно подставляло одно число KBB всем машинам без KBB и ничего не отсеивало."""
+
+    def test_kbb_from_to_and_sort(self) -> None:
+        self.assertEqual((app.money_arg("$10,500"), app.money_arg("10 500"), app.money_arg("")), (10500.0, 10500.0, None))
+        self.assertEqual(app.kbb_value({"kbb_private_party_usd": "9000", "kbb_estimate_usd": "8000"}), 9000.0)
+        self.assertEqual(app.kbb_value({"kbb_private_party_usd": "9000", "kbb_from_window_field": "1", "kbb_estimate_usd": "8000"}), 8000.0)
+        tmp = Path(tempfile.mkdtemp())
+        shutil.copy(FIXTURES / "carmax_watchlist.html", tmp / "CarMax_Member_Dashboard_2026-09-29_1430.html")
+        server = ThreadingHTTPServer(("127.0.0.1", 0), app.make_handler([tmp], COSTS, app.PageCache()))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        get = lambda qs: json.loads(urllib.request.urlopen(base + "/api/rows?passed=1&hours=100000&" + qs).read())["rows"]
+        try:
+            every = get("")
+            vals = [app.kbb_value(r) for r in every]
+            self.assertTrue(any(v and v > 12000 for v in vals) and any(v and v <= 12000 for v in vals))
+            low = get("kbb2=12000")
+            self.assertTrue(low and all(app.kbb_value(r) and app.kbb_value(r) <= 12000 for r in low))   # отсеивает
+            self.assertTrue(all(app.kbb_value(r) >= 13000 for r in get("kbb1=13,000")))
+            self.assertFalse(any(r.get("kbb_from_window_field") for r in get("kbb=10500")))           # старое поле больше ничего не подставляет
+            for sort, sign in (("kbb", 1), ("kbb_desc", -1)):
+                got = get("sort=" + sort)
+                for g in {r.get("group") for r in got}:                                       # внутри вкладки — по KBB
+                    vals = [sign * app.kbb_value(r) for r in got if r.get("group") == g and app.kbb_value(r)]
+                    self.assertEqual(vals, sorted(vals), (sort, g))
+        finally:
+            server.shutdown()
+            shutil.rmtree(tmp)
+        page = app.PAGE
+        self.assertIn('id="kbb1"', page)
+        self.assertIn('id="kbb2"', page)
+        self.assertNotIn('id="kbb" ', page)
+        self.assertIn("kbb1:$('kbb1').value,kbb2:$('kbb2').value", page)
+        self.assertIn("['kbb','KBB ↑ (от дешёвых)']", page)

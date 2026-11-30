@@ -49,7 +49,7 @@ GROUPS = ("popular", "ev", "truck", "other")
 # Версия закладки (как LA_VERSION в tools/bookmarklet/save_auction_page.js): файлы старой закладки окно помечает.
 BOOKMARKLET_VERSION = "2026-10-07.1"
 EXTENSION_VERSION = "2.34"
-PROGRAM_VERSION = "2026-11-28.1"       # видно в окне; новая версия при запуске закрывает запущенную старую            # tools/kbb_extension/manifest.json — окно просит обновить старое
+PROGRAM_VERSION = "2026-11-30.1"       # видно в окне; новая версия при запуске закрывает запущенную старую            # tools/kbb_extension/manifest.json — окно просит обновить старое
 LOGGER_STATUS: dict = {}              # запись торгов (расширение 2.20+): шаг, счётчики, файл итогов
 LOGGER_FILE = re.compile(r"^auction_all_\d{4}-\d\d-\d\d_\d{4}\.csv$")
 KBB_WEEK_PATH = DATA_DIR / "kbb_week.json"        # «KBB на неделю»: у каких машин KBB уже спрашивали и сколько раз
@@ -426,6 +426,36 @@ def looks_like_vin(text: str) -> str:
     if not re.fullmatch(r"[A-HJ-NPR-Z0-9]{6,17}", t):
         return ""
     return t if len(t) == 17 or sum(c.isdigit() for c in t) >= 5 else ""
+
+
+def kbb_value(row: dict) -> float | None:
+    """KBB машины для фильтра и сортировки окна: настоящий KBB Private Party, а нет его — прикидка (≈), как в колонке KBB."""
+    if not row.get("kbb_from_window_field"):
+        real = parse_money(row.get("kbb_private_party_usd"))
+        if real:
+            return real
+    return parse_money(row.get("kbb_estimate_usd")) or None
+
+
+def money_arg(text) -> float | None:
+    """«10500», «10,500», «$10 500» → 10500.0; пусто — None."""
+    digits = re.sub(r"[^\d.]", "", str(text or ""))
+    try:
+        return float(digits) if digits else None
+    except ValueError:
+        return None
+
+
+def kbb_range(rows: list[dict], lo: float | None, hi: float | None) -> list[dict]:
+    """Фильтр окна «KBB от / до»: машины без KBB и без прикидки при заданных пределах не показываются."""
+    if not (lo or hi):
+        return rows
+    out = []
+    for r in rows:
+        v = kbb_value(r)
+        if v and (not lo or v >= lo) and (not hi or v <= hi):
+            out.append(r)
+    return out
 
 
 def matches(row: dict[str, str], query: str, year_from: int | None, year_to: int | None, max_miles: int | None) -> bool:
@@ -1844,8 +1874,8 @@ def make_handler(folders: list[Path], costs_path: Path, cache: PageCache):
             value = str(q.get(key, "")).replace(",", "").strip()
             return int(float(value)) if value.replace(".", "", 1).isdigit() else None
         rows = search_rows(find_pages(folders, float(q.get("hours") or 24)), cache, load_costs(costs_path), q.get("q", ""), num("y1"), num("y2"),
-                           num("miles"), float(q["kbb"]) if str(q.get("kbb", "")).replace(".", "").isdigit() else None, max_bid=num("maxbid"))
-        rows = [r for r in rows if not r.get("passed")]
+                           num("miles"), None, max_bid=num("maxbid"))
+        rows = kbb_range([r for r in rows if not r.get("passed")], money_arg(q.get("kbb1")), money_arg(q.get("kbb2")))
         rows, _ = by_place(rows, q)
         # Машины с вашей ставкой — всегда, даже если фильтры окна (годы, пробег, площадка …) их не берут.
         have = {r.get("vin") for r in rows}
@@ -1895,8 +1925,7 @@ def make_handler(folders: list[Path], costs_path: Path, cache: PageCache):
                 else:
                     vin_q = ""
                     pages = find_pages(folders, float(q.get("hours") or 24))
-                    rows = search_rows(pages, cache, load_costs(costs_path), q.get("q", ""), num("y1"), num("y2"), num("miles"),
-                                       float(q["kbb"]) if q.get("kbb", "").replace(".", "").isdigit() else None,
+                    rows = search_rows(pages, cache, load_costs(costs_path), q.get("q", ""), num("y1"), num("y2"), num("miles"), None,
                                        only_no_photos=q.get("nophoto") == "1", max_bid=num("maxbid"), archive=q.get("passed") == "1")
                 # Фильтр «Major-дефекты»: только CarMax, по замечаниям аукциона (двигатель / коробка / оба / любой из двух / без них).
                 defect = q.get("defect", "")
@@ -1915,6 +1944,8 @@ def make_handler(folders: list[Path], costs_path: Path, cache: PageCache):
                                                    and re.search(MODEL_BUTTONS[m][1], f"{r.get('model', '')} {r.get('trim', '')}", re.I) for m in chosen)]
                 if q.get("hybrid") == "1":         # «🔋 Гибриды»: только гибриды и plug-in (вместе с кнопками моделей — Camry Hybrid и т.п.)
                     rows = [r for r in rows if is_hybrid(r)]
+                # «KBB от / до»: настоящий KBB, а нет его — прикидка (≈), как в колонке KBB
+                rows = kbb_range(rows, money_arg(q.get("kbb1")), money_arg(q.get("kbb2")))
                 nophoto_total = sum(1 for r in rows if r.get("no_photos") == "да" and not r.get("passed"))
                 bids_total = sum(1 for r in rows if r.get("my_proxy_usd") and not r.get("passed"))
                 if q.get("bids") == "1":         # «💰 Мои ставки»: машины с вашей ставкой, сверху — самая прибыльная при ней
@@ -1996,6 +2027,9 @@ def make_handler(folders: list[Path], costs_path: Path, cache: PageCache):
                         found = re.match(r"^\s*([A-Z]{1,2})\s*/\s*(\d+)", str(r.get("lot_number", "")))
                         return (r.get("place", ""), found.group(1) if found else "~", int(found.group(2)) if found else 10**6)
                     rows = sorted(rows, key=lane_key)
+                elif q.get("sort") in ("kbb", "kbb_desc") and q.get("bids") != "1":   # по KBB (настоящий или прикидка); без KBB — внизу
+                    sign = 1 if q["sort"] == "kbb" else -1
+                    rows = sorted(rows, key=lambda r: (kbb_value(r) is None, sign * (kbb_value(r) or 0)))
                 elif q.get("sort") == "carfax" and q.get("bids") != "1":   # «⭐ Carfax»: сверху — лучшая история, без отчёта — ниже
                     def cfx_key(r: dict) -> tuple:
                         try:
@@ -3029,7 +3063,7 @@ details.calc td{padding:2px 4px;border-bottom:1px dotted var(--line);white-space
 <span id="modelbtns" class="modelbtns"></span>
 <label>Год от<input id="y1" class="w-y" inputmode="numeric" placeholder="2013"></label><label>до<input id="y2" class="w-y" inputmode="numeric" placeholder="2016"></label>
 <label>Пробег до<input id="miles" class="w-n" inputmode="numeric" placeholder="150000"></label>
-<label title="KBB Private Party (ZIP 92620, Good) для машин, у которых KBB нет">KBB, $<input id="kbb" class="w-n" inputmode="numeric" placeholder="10000"></label>
+<label title="Только машины с KBB Private Party в этих пределах (настоящий KBB, а нет его — прикидка ≈, как в колонке KBB). Enter — показать">KBB от, $<input id="kbb1" class="w-n" inputmode="numeric" placeholder="5000"></label><label title="Только машины с KBB не выше этого (настоящий или прикидка ≈). Enter — показать">KBB до, $<input id="kbb2" class="w-n" inputmode="numeric" placeholder="10500"></label>
 <label>Потолок до, $<input id="maxbid" class="w-n" inputmode="numeric" placeholder="любой" title="Машины с потолком выше — не показывать. Пусто — без ограничения"></label>
 <label title="Только машины без фотографий (CarMax: «Check back for images»): на них меньше конкурентов — смотреть самому на месте">Без фото<input id="nophoto" type="checkbox" style="min-width:auto;width:20px;height:20px" onchange="refresh()"></label>
 <label title="Страницы аукционов за 7 дней остаются, пока торги их машин впереди: машина уходит вечером дня своих торгов. Это число — для итогов без даты и страниц KBB">Файлы, ч<input id="hours" class="w-y" inputmode="numeric" value="24"></label>
@@ -3191,9 +3225,9 @@ const TIER_SEP={1:'▼ Ниже — что программа брать не с
  2:'▼ Не интересны: брендированный титул (salvage / rebuilt / lemon …) и TMU — пробег не подтверждён (Not actual miles)',3:'▼ Уже проданы'};
 function sepRow(x,seen){const t=Number(x.tier||0);if(sortBy||onlyBids||onlyNotTake||!t||seen[t])return '';seen[t]=1;
  return `<tr class="sep"><td colspan="11">${TIER_SEP[t]||''}</td></tr>`}
-const SORT_NOTE={'':'одним списком по «Прибыль по средней», сверху — самая большая (при равной прибыли, ±$250, выше — с лучшим Carfax); под чертой — что программа брать не советует',carfax:'сверху — лучшая история по Carfax (A — 1 владелец, без ДТП, сервис), при равной — бо́льшая прибыль; без отчёта Carfax — внизу',lane:'по линии и номеру: A/1, A/2 … затем B/1 … — каждая площадка отдельно',market:'сверху — самая низкая средняя цена покупки на аукционе',market_desc:'сверху — самая высокая средняя цена покупки на аукционе',profit:'сверху — самая большая прибыль при покупке по средней цене (одним списком, без деления по вердиктам)',profit_asc:'сверху — самая маленькая прибыль при покупке по средней цене'};
+const SORT_NOTE={'':'одним списком по «Прибыль по средней», сверху — самая большая (при равной прибыли, ±$250, выше — с лучшим Carfax); под чертой — что программа брать не советует',kbb:'по KBB Private Party, сверху — самый низкий (настоящий KBB, а нет его — прикидка ≈); без KBB — внизу',kbb_desc:'по KBB Private Party, сверху — самый высокий; без KBB — внизу',carfax:'сверху — лучшая история по Carfax (A — 1 владелец, без ДТП, сервис), при равной — бо́льшая прибыль; без отчёта Carfax — внизу',lane:'по линии и номеру: A/1, A/2 … затем B/1 … — каждая площадка отдельно',market:'сверху — самая низкая средняя цена покупки на аукционе',market_desc:'сверху — самая высокая средняя цена покупки на аукционе',profit:'сверху — самая большая прибыль при покупке по средней цене (одним списком, без деления по вердиктам)',profit_asc:'сверху — самая маленькая прибыль при покупке по средней цене'};
 function setPassed(on){showPassed=on;try{localStorage.setItem('la-passed',on?'1':'')}catch(e){}refresh()}
-const params=()=>new URLSearchParams({rejected:showRejected?'1':'',place,picked:$('picked').checked?'1':'',passed:showPassed?'1':'',sort:sortBy,defect:defectBy,returned:onlyReturned?'1':'',buyable:onlyBuyable?'1':'',day:saleDay,vin:vinOf($('q').value),hybrid:onlyHybrid?'1':'',removed:showRemoved?'1':'',arrived:onlyArrived?'1':'',bids:onlyBids?'1':'',nottake:onlyNotTake?'1':'',take:onlyTake?'1':'',models:models.join(','),q:vinOf($('q').value)?'':$('q').value,y1:$('y1').value,y2:$('y2').value,miles:$('miles').value,kbb:$('kbb').value,hours:$('hours').value,maxbid:$('maxbid').value,nophoto:$('nophoto').checked?'1':''});
+const params=()=>new URLSearchParams({rejected:showRejected?'1':'',place,picked:$('picked').checked?'1':'',passed:showPassed?'1':'',sort:sortBy,defect:defectBy,returned:onlyReturned?'1':'',buyable:onlyBuyable?'1':'',day:saleDay,vin:vinOf($('q').value),hybrid:onlyHybrid?'1':'',removed:showRemoved?'1':'',arrived:onlyArrived?'1':'',bids:onlyBids?'1':'',nottake:onlyNotTake?'1':'',take:onlyTake?'1':'',models:models.join(','),q:vinOf($('q').value)?'':$('q').value,y1:$('y1').value,y2:$('y2').value,miles:$('miles').value,kbb1:$('kbb1').value,kbb2:$('kbb2').value,hours:$('hours').value,maxbid:$('maxbid').value,nophoto:$('nophoto').checked?'1':''});
 /* Потолок: у «ПРОПУСТИТЬ» / «НЕВЫГОДНО» — серым (если всё же брать); нет потолка — коротко почему. */
 function ceilCell(x){const v=x.calc_verdict||'',off=/^(ПРОПУСТИТЬ|НЕВЫГОДНО)/.test(v);
  if(x.calc_max_bid_usd)return off?`<b class="ceil-off" title="${v.startsWith('ПРОПУСТИТЬ')?'Стоп-фактор в истории — потолок, если всё же брать':'Потолок ниже минимума — машина слишком дешёвая для оборота'}">${money(x.calc_max_bid_usd)}</b>`:`<b>${money(x.calc_max_bid_usd)}</b>`;
@@ -3267,7 +3301,7 @@ $('tabs').innerHTML=TABS.map(([g,t])=>`<button type="button" class="tab${g===tab
 
  winLevelBanner(d)+notTakeBanner(d)+takeBanner(d)+`<div class="sortbar" style="margin:6px 0"><button type="button" class="tab${$('nophoto')&&$('nophoto').checked?' on':''}" onclick="setNoPhoto(!$('nophoto').checked)" title="Только машины без фотографий (NO PICTURES / Check back for images): конкурентов меньше — смотреть самому на месте. Ещё раз — все машины">📷 Без фото <span class="cnt">${d.nophoto_total||0}</span></button> <button type="button" class="tab${onlyBids?' on':''}" onclick="setBids(${!onlyBids})" title="Только машины, на которые вы поставили ставку (MP в заметке или ставка в окне), сверху — самая большая прибыль при вашей ставке">💰 Мои ставки <span class="cnt">${d.bids_total||0}</span></button> <button type="button" class="tab${onlyNotTake?' on':''}${(d.nottake_bids||[]).length?' bad':''}" onclick="setNotTake(${!onlyNotTake})" title="Машины, на которых вы на осмотре нажали «Не беру» в приложении на телефоне. Сверху — где ваша ставка ещё стоит: снимите её на CarMax, чтобы машина не купилась случайно">📱 Не беру <span class="cnt">${d.nottake_total||0}</span>${(d.nottake_bids||[]).length?` · ⚠ со ставкой ${d.nottake_bids.length}`:''}</button> <button type="button" class="tab${onlyTake?' on':''}${(d.take_nobid||[]).length?' warn':''}" onclick="setTake(${!onlyTake})" title="Машины, на которых вы на осмотре нажали «Беру» в приложении на телефоне. Сверху — где ставки ещё нет: поставьте её до торгов">📱 Беру <span class="cnt">${d.take_total||0}</span>${(d.take_nobid||[]).length?` · ⚠ без ставки ${d.take_nobid.length}`:''}</button> <button type="button" class="tab${showRejected?' on':''}" onclick="setRejected(${!showRejected})" title="Машины, на которые вы нажали «🚫 Отбой» после просмотра лота: в общем списке их нет. Нажмите — покажу только их (там же «↩ вернуть»)">🚫 Отбой <span class="cnt">${d.rejected_total||0}</span></button> <button type="button" class="tab${onlyBuyable?' on':''}" onclick="setBuyable(${!onlyBuyable})" title="Только машины, где наш потолок не ниже средней цены покупки на аукционе: их реально купить. Если средняя выше потолка — такую машину почти всегда забирают дороже, осмотр на неё обычно впустую">✅ Реально купить <span class="cnt">${d.buyable_total||0}</span></button> <button type="button" class="tab${onlyArrived?' on':''}" onclick="setArrived(${!onlyArrived})" title="Машины, у которых при прошлом сохранении не было фото (Wait Pictures), а на свежей странице фото появились — за последние 7 дней. Пересмотрите их">🖼 Фото появились <span class="cnt">${d.arrived_total||0}</span></button> <button type="button" class="tab${showRemoved?' on':''}" onclick="setRemoved(${!showRemoved})" title="Машины, у которых вы сняли звёздочку на CarMax: в общем списке их нет, чтобы не мешали. Нажмите — покажу только их; ещё раз — обратно к общему списку">☆ Убранные из избранного <span class="cnt">${d.removed_total||0}</span></button> <button type="button" class="tab${onlyReturned?' on':''}" onclick="setReturned(${!onlyReturned})" title="Машины, которые уже продавались на аукционе (по вашей базе итогов) и снова выставлены: покупатель вернул или перепродаёт. Видно, когда, где и за сколько продана в прошлый раз">↩ Вернулись после продажи <span class="cnt">${d.returned_total||0}</span></button></div>`+
  `<div class="sortbar" style="margin:6px 0"><span class="muted" title="Только машины CarMax с такими замечаниями аукциона">Major-дефекты (CarMax):</span> `+[['','выкл'],['engine','двигатель'],['trans','коробка'],['both','двигатель + коробка'],['any','любой из двух'],['none','без дефекта']].map(([v,t])=>`<button type="button" class="tab${defectBy===v?' on':''}" onclick="setDefect('${v}')">${t}</button>`).join('')+`</div>`+
- `<span class="sortbar"><span class="muted">Сортировка:</span> `+[['','по выгоде: сначала то, что можно брать'],['profit','прибыль ↓ (все вместе, и с прикидкой KBB)'],['carfax','⭐ Carfax: лучшая история'],['lane','лот: A1, A2, A3 …'],['market','средняя цена покупки ↑ (от дешёвых)'],['market_desc','средняя цена покупки ↓']].map(([v,t])=>`<button type="button" class="tab${sortBy===v?' on':''}" onclick="setSort('${v}')">${t}</button>`).join('')+`</span>`+
+ `<span class="sortbar"><span class="muted">Сортировка:</span> `+[['','по выгоде: сначала то, что можно брать'],['profit','прибыль ↓ (все вместе, и с прикидкой KBB)'],['carfax','⭐ Carfax: лучшая история'],['kbb','KBB ↑ (от дешёвых)'],['kbb_desc','KBB ↓'],['lane','лот: A1, A2, A3 …'],['market','средняя цена покупки ↑ (от дешёвых)'],['market_desc','средняя цена покупки ↓']].map(([v,t])=>`<button type="button" class="tab${sortBy===v?' on':''}" onclick="setSort('${v}')">${t}</button>`).join('')+`</span>`+
  `<div class="muted tabnote">${esc((TABS.find(([g])=>g===tab)||[])[2]||'')} · ${SORT_NOTE[sortBy]||'сверху самые выгодные'}${orderLock&&orderLock.key===listKey()?` · порядок закреплён до ${new Date(orderLock.at+ORDER_MIN*60e3).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'})} — пришедший KBB строки не двигает <button type="button" class="tab" onclick="resort()" title="Расставить машины заново по текущим цифрам">⇅ Пересортировать сейчас</button>`:''}</div>`;
 {const order=keepOrder||lockedOrder(d);if(order){const at=new Map(order.map((v,i)=>[v,i]));d.rows=d.rows.slice().sort((a,b)=>(at.has(a.vin)?at.get(a.vin):1e9)-(at.has(b.vin)?at.get(b.vin):1e9));shown=d.rows}
  if(keepOrder)orderLock={key:listKey(),vins:d.rows.map(x=>x.vin),at:orderLock?orderLock.at:Date.now()}}
@@ -3488,9 +3522,9 @@ function activeFilters(){const f=[];const v=id=>($(id)&&$(id).value||'').trim();
  if(place)f.push((placeList().length>1?'площадки: ':'площадка: ')+placeList().join(', '));if($('picked')&&$('picked').checked)f.push('только отобранные (KBB или ставка)');
  if($('nophoto')&&$('nophoto').checked)f.push('без фото');if(vinOf($('q').value))f.push('VIN: '+vinOf($('q').value)+' (остальные фильтры не действуют)');if(onlyHybrid)f.push('только гибриды');if(saleDay)f.push('день торгов: '+dayLabel(saleDay));if(onlyBids)f.push('только мои ставки (по прибыли)');if(onlyNotTake)f.push('только «📱 Не беру»');if(onlyTake)f.push('только «📱 Беру»');if(onlyArrived)f.push('только «фото появились»');if(showRemoved)f.push('только убранные из избранного CarMax');if(onlyReturned)f.push('только вернувшиеся после продажи');if(onlyBuyable)f.push('реально купить (потолок ≥ средней цены)');if(showRejected)f.push('только «🚫 Отбой»');if(models.length)f.push('модели: '+models.map(m=>({civic:'Honda Civic',corolla:'Toyota Corolla'}[m])).join(' + '));if(defectBy)f.push('Major-дефекты: '+({engine:'двигатель',trans:'коробка',both:'двигатель + коробка',any:'любой из двух',none:'без дефекта'}[defectBy]||defectBy));
  if(v('q')&&!vinOf(v('q')))f.push('машина: «'+v('q')+'»');if(v('y1')||v('y2'))f.push('годы '+(v('y1')||'…')+'–'+(v('y2')||'…'));if(v('miles'))f.push('пробег до '+v('miles'));
- if(v('maxbid'))f.push('потолок до $'+v('maxbid'));return f}
+ if(v('kbb1')||v('kbb2'))f.push('KBB'+(v('kbb1')?' от $'+v('kbb1'):'')+(v('kbb2')?' до $'+v('kbb2'):''));if(v('maxbid'))f.push('потолок до $'+v('maxbid'));return f}
 function resetFilters(){place='';onlyHybrid=false;try{localStorage.setItem('la-hybrid','')}catch(e){}setNear(false);defectBy='';onlyReturned=false;onlyBuyable=false;showRejected=false;try{localStorage.setItem('la-buyable','');localStorage.setItem('la-rejected','')}catch(e){}showRemoved=false;onlyArrived=false;onlyBids=false;onlyNotTake=false;onlyTake=false;models=[];saleDay='';try{localStorage.setItem('la-day','');localStorage.setItem('la-bids','');localStorage.setItem('la-nottake','');localStorage.setItem('la-take','');localStorage.setItem('la-arrived','');localStorage.setItem('la-removed','');localStorage.setItem('la-models','');localStorage.setItem('la-place','');localStorage.setItem('la-defect','');localStorage.setItem('la-returned','');localStorage.setItem('la-picked','')}catch(e){}
- ['q','y1','y2','miles','vin'].forEach(id=>{if($(id))$(id).value=''});if($('maxbid'))$('maxbid').value='';if($('picked'))$('picked').checked=false;if($('nophoto'))$('nophoto').checked=false;refresh()}
+ ['q','y1','y2','miles','vin','kbb1','kbb2'].forEach(id=>{if($(id))$(id).value=''});if($('maxbid'))$('maxbid').value='';if($('picked'))$('picked').checked=false;if($('nophoto'))$('nophoto').checked=false;refresh()}
 function showFilters(){drawModels();const e=$('filters');if(!e)return;const f=activeFilters();
  e.innerHTML=f.length?`<b>Включены фильтры:</b> ${esc(f.join(' · '))} — в списке не все машины. <button type="button" class="tab" onclick="resetFilters()">сбросить фильтры</button>`:''}
 /* Уже запрошенные машины (VIN → когда): повторное нажатие, пока KBB ещё идёт, не запрашивает их снова, а берёт следующие. */
