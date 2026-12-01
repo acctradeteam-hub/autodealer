@@ -1824,6 +1824,33 @@ class CarmaxSiteCsvTest(unittest.TestCase):
         self.assertEqual((b["auction"], b["outcome"], b["remarks"]), ("CarMax Murrieta", "Sold", "купили вы"))
 
 
+class ManheimSwitchTest(unittest.TestCase):
+    def test_manheim_off_by_default_and_not_computed(self):
+        """01.12: «Аукцион Manheim для ежедневной работы не нужен» — по умолчанию его файлы не считаются (быстрее), по VIN — всегда."""
+        tmp = Path(tempfile.mkdtemp())
+        shutil.copy(FIXTURES / "carmax_watchlist.html", tmp / "CarMax_Member_Dashboard_2026-09-29_1430.html")
+        shutil.copy(FIXTURES / "manheim_search_list.html", tmp / "Manheim_Search_Results_2026-09-29_1425.html")
+        (tmp / "Export (5).csv").write_text("Inventory,Vin,Year,Make,Model,Trim,Odometer Value,MMR,Condition Report Grade,Auction House,Pickup Location,Starts At,Lane,Run\n"
+                                            "Simulcast,5TDKK3DC0BS086142,2011,Toyota,Sienna,LE,120000,6000,3.1,Manheim Riverside,CA - Manheim Riverside,2026-12-01T16:30:00Z,12,40\n",
+                                            encoding="utf-8")
+        pages = app.find_pages([tmp], 24 * 3650)
+        self.assertEqual(sum(app.is_manheim_lots(p) for p in pages), 2)
+        with mock.patch.object(app, "LIST_SETTINGS_PATH", tmp / "no_settings.json"):
+            app._LIST_SETTINGS.clear()
+            self.assertFalse(app.manheim_on())                                  # нет настройки — выключен
+            self.assertEqual([p.name for p in app.list_pages(pages)], ["CarMax_Member_Dashboard_2026-09-29_1430.html"])
+            rows = app.search_rows(pages, app.PageCache(), load_costs(COSTS), "")
+            self.assertTrue(rows)
+            self.assertNotIn("Manheim", {r["auction"] for r in rows})
+            app.set_manheim(True)
+            self.assertTrue(app.manheim_on())
+            self.assertIn("Manheim", {r["auction"] for r in app.search_rows(pages, app.PageCache(), load_costs(COSTS), "")})
+            app.set_manheim(False)
+            self.assertFalse(app.manheim_on())
+        app._LIST_SETTINGS.clear()
+        shutil.rmtree(tmp)
+
+
 class WatchRefreshTest(unittest.TestCase):
     def test_new_file_does_not_cancel_list(self):
         """30.11: KBB-автопилот сохранял файл каждые 2–3 с, пересчёт длился ~6 с — каждый новый файл отменял его, список не приходил."""

@@ -50,7 +50,7 @@ GROUPS = ("popular", "ev", "truck", "other")
 # Версия закладки (как LA_VERSION в tools/bookmarklet/save_auction_page.js): файлы старой закладки окно помечает.
 BOOKMARKLET_VERSION = "2026-10-07.1"
 EXTENSION_VERSION = "2.34"
-PROGRAM_VERSION = "2026-12-01.6"       # видно в окне; новая версия при запуске закрывает запущенную старую            # tools/kbb_extension/manifest.json — окно просит обновить старое
+PROGRAM_VERSION = "2026-12-01.7"       # видно в окне; новая версия при запуске закрывает запущенную старую            # tools/kbb_extension/manifest.json — окно просит обновить старое
 LOGGER_STATUS: dict = {}              # запись торгов (расширение 2.20+): шаг, счётчики, файл итогов
 LOGGER_FILE = re.compile(r"^auction_all_\d{4}-\d\d-\d\d_\d{4}\.csv$")
 KBB_WEEK_PATH = DATA_DIR / "kbb_week.json"        # «KBB на неделю»: у каких машин KBB уже спрашивали и сколько раз
@@ -1185,10 +1185,57 @@ def vin_rows(vin_q: str, folders: list[Path], cache: "PageCache", costs: dict) -
     return []
 
 
+LIST_SETTINGS_PATH = DATA_DIR / "list_settings.json"      # {"manheim": true} — машины Manheim в общем списке (по умолчанию нет)
+_LIST_SETTINGS: dict = {}
+
+
+def manheim_on() -> bool:
+    """Машины Manheim в общем списке? По умолчанию — нет: каждый день работаем с CarMax (01.12). Выгрузки Manheim
+    по-прежнему читают «🔁 Опт на Manheim» (MMR машин CarMax), перепродажи и повторный Carfax — сами, мимо списка."""
+    try:
+        stamp = LIST_SETTINGS_PATH.stat().st_mtime
+    except OSError:
+        return False
+    if _LIST_SETTINGS.get("stamp") != stamp:
+        try:
+            data = json.loads(LIST_SETTINGS_PATH.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = {}
+        _LIST_SETTINGS.update(stamp=stamp, manheim=bool(data.get("manheim")))
+    return bool(_LIST_SETTINGS.get("manheim"))
+
+
+def set_manheim(on: bool) -> None:
+    data = {}
+    try:
+        data = json.loads(LIST_SETTINGS_PATH.read_text(encoding="utf-8")) if LIST_SETTINGS_PATH.exists() else {}
+    except (OSError, ValueError):
+        data = {}
+    data["manheim"] = bool(on)
+    LIST_SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    LIST_SETTINGS_PATH.write_text(json.dumps(data), encoding="utf-8")
+    _LIST_SETTINGS.clear()
+
+
+def is_manheim_lots(path: Path) -> bool:
+    """Список машин Manheim: выгрузка CSV с сайта или сохранённая закладкой страница Manheim (итоги торгов — не это)."""
+    name = path.name.lower()
+    if path.suffix.lower() in (".html", ".htm"):
+        return name.startswith("manheim_")
+    return path.suffix.lower() == ".csv" and manheim_csv.is_export(path)
+
+
+def list_pages(pages: list[Path]) -> list[Path]:
+    """Файлы для общего списка: без списков Manheim, пока Manheim выключен (их тысячи — пересчёт шёл в разы дольше)."""
+    return pages if manheim_on() else [p for p in pages if not is_manheim_lots(p)]
+
+
 def search_rows(pages: list[Path], cache: PageCache, costs: dict, *args, **kwargs) -> list[dict[str, str]]:
     """Тот же расчёт для тех же файлов — один раз. Окно, расширение (заметки) и «KBB для проданных» спрашивают
     почти одновременно; пока идёт KBB-автопилот, новые файлы приходят каждые 2–3 секунды — без этого запросы
     копились и окно «зависало». Одинаковые запросы ждут первый, а не считают заново."""
+    if not kwargs.get("vin"):                    # по VIN — все файлы, Manheim тоже
+        pages = list_pages(pages)
     def stamp(path: Path) -> float:
         try:
             return path.stat().st_mtime
@@ -2173,6 +2220,8 @@ def make_handler(folders: list[Path], costs_path: Path, cache: PageCache):
                 passed_total = sum(1 for r in rows if r.get("passed"))
                 if q.get("passed") != "1" and q.get("day") not in day_counts:       # прошедшие торги — скрыты (галочка «показать прошедшие»)
                     rows = [r for r in rows if not r.get("passed")]
+                if manheim_on():                 # Manheim включён в общий список — и машины из его выгрузок тоже
+                    q = {**q, "mhcsv": "1"}
                 before_place = rows
                 mhcsv_total = sum(1 for r in before_place if export_only(r))
                 rows, places = by_place(rows, q)
@@ -2244,7 +2293,7 @@ def make_handler(folders: list[Path], costs_path: Path, cache: PageCache):
                     files.append(item)
                 costs_now = load_costs(costs_path)
                 payload = {"rows": [window_row(r, costs_now) for r in rows], "files": files, "total": total, "places": places,
-                           "near": near_places([pl for pl in places if pl[0] not in exp_places], costs_now), "all_count": all_count, "mhcsv_total": mhcsv_total,
+                           "near": near_places([pl for pl in places if pl[0] not in exp_places], costs_now), "all_count": all_count, "mhcsv_total": mhcsv_total, "manheim_on": manheim_on(),
                            "passed_total": passed_total, "returned_total": returned_total, "buyable_total": buyable_total, "rejected_total": rejected_total, "removed_total": removed_total, "vin_search": vin_q,
                            "days": sorted(day_counts.items()), "day": q.get("day", ""), "arrived_total": arrived_total, "bids_total": bids_total, "nottake_total": nottake_total, "nottake_bids": nottake_bids, "take_total": take_total, "take_nobid": take_nobid, "nophoto_total": nophoto_total, "kbb_learning": kbb_learning.summary(kbb_learning.load()["learned"]), "place": q.get("place", ""), "popular_total": sum(1 for r in all_rows if r.get("popular")),
                            "group_total": {g: sum(1 for r in all_rows if r.get("group") == g) for g in GROUPS},
@@ -2371,7 +2420,7 @@ def make_handler(folders: list[Path], costs_path: Path, cache: PageCache):
             elif url.path == "/api/version":
                 self._send(json.dumps({"version": PROGRAM_VERSION}).encode("utf-8"))
             elif url.path == "/api/load_status":       # окно ждёт список: сколько страниц ещё разбирается
-                pages = find_pages(folders, 168)
+                pages = list_pages(find_pages(folders, 168))
                 self._send(json.dumps({"pending": cache.pending(pages), "total": len(pages), "parsing": cache.parsing,
                                        "parsed": cache.parsed}, ensure_ascii=False).encode("utf-8"))
             elif url.path == "/review":              # разбор торгов: наш прогноз ↔ итоги
@@ -2465,6 +2514,18 @@ def make_handler(folders: list[Path], costs_path: Path, cache: PageCache):
                     data = {}
                 answer = scan_car(data if isinstance(data, dict) else {}, folders, cache, load_costs(costs_path))
                 self._send(json.dumps(answer, ensure_ascii=False).encode("utf-8"))
+                return
+            if urlparse(self.path).path == "/api/manheim_list":   # окно: машины Manheim в общем списке — да / нет
+                length = int(self.headers.get("Content-Length") or 0)
+                try:
+                    data = json.loads(self.rfile.read(min(length, 4096)) or b"{}")
+                except ValueError:
+                    data = {}
+                set_manheim(bool(data.get("on")))
+                if manheim_on():
+                    from . import prewarm
+                    prewarm.start(find_pages(folders, 168), cache)
+                self._send(json.dumps({"ok": True, "manheim": manheim_on()}).encode("utf-8"))
                 return
             if urlparse(self.path).path == "/api/favorite":       # расширение: звёздочка на CarMax
                 length = int(self.headers.get("Content-Length") or 0)
@@ -3135,7 +3196,7 @@ def main(argv: list[str] | None = None) -> int:
     if server is None:
         return 0
     from . import prewarm
-    prewarm.start(find_pages(folders, 168), page_cache)         # первый разбор страниц — в фоне, на нескольких ядрах
+    prewarm.start(list_pages(find_pages(folders, 168)), page_cache)   # первый разбор страниц — в фоне, на нескольких ядрах
     threading.Thread(target=prune_page_cache, daemon=True).start()   # старые разобранные страницы — с диска
     # Кнопка Start/Stop и камера по VIN (NHTSA) — для машин списка на осмотр, в фоне, раз в 15 минут, только новые VIN.
     vin_features.warm(lambda: inspection.inspection_rows([r for r in search_rows(find_pages(folders, 168), page_cache, load_costs(Path(args.costs)), "")
@@ -3314,6 +3375,8 @@ function setPicked(on){try{localStorage.setItem('la-picked',on?'1':'')}catch(e){
 let showPassed=false;try{showPassed=localStorage.getItem('la-passed')==='1'}catch(e){}
 let showMhcsv=false;try{showMhcsv=localStorage.getItem('la-mhcsv')==='1'}catch(e){}
 function setMhcsv(on){showMhcsv=on;try{localStorage.setItem('la-mhcsv',on?'1':'')}catch(e){}refresh()}
+async function setManheimList(on){$('stat').textContent=on?'⏳ Включаю Manheim: первый раз его выгрузки разбираются дольше…':'⏳ Убираю Manheim из списка…';
+ try{await fetch('/api/manheim_list',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({on})})}catch(e){}refresh()}
 /* Сортировка списка: '' — по выгоде (как раньше), 'market' — средняя цена покупки на аукционе по возрастанию, 'market_desc' — по убыванию. */
 let sortBy='';try{sortBy=localStorage.getItem('la-sort')||''}catch(e){}
 /* Фильтр «Major-дефекты» (только CarMax): '' — выкл, engine, trans, both — оба сразу, any — любой из двух. */
@@ -3496,7 +3559,7 @@ if(nearOn&&d.near){const want=(d.near.places||[]).map(([p])=>p).join('|');if(wan
 $('places').innerHTML=`<span class="muted">Площадка:</span> <button type="button" class="tab${place?'':' on'}" onclick="setPlace('')">Все <span class="cnt">${d.all_count!==undefined?d.all_count:(d.places||[]).reduce((a,[,n])=>a+n,0)}</span></button> `+nearBtn(d)+
  (d.places||[]).map(([p,n])=>`<button type="button" class="tab${placeList().includes(p)?' on':''}" onclick="togglePlace(this.dataset.p)" title="Нажмите ещё площадки — они добавятся в список; нажмите снова — уберётся" data-p="${esc(p)}">${esc(p)} <span class="cnt">${n}</span></button>`).join('')+
  `<label class="pickl" title="Только машины, которые вы отобрали: с KBB (вы его смотрели) или с вашей ставкой"><input id="picked" type="checkbox" onchange="setPicked(this.checked)"${$('picked')&&$('picked').checked?' checked':''}> только отобранные (KBB или ставка)</label>`+
- `<label class="pickl" title="Архив: машины, чьи торги уже прошли (день торгов закончился). Для поиска и отбора они не считаются — поэтому окно быстрое; галочка — показать их с полным расчётом (дольше, 5–10 с). Для аналитики (итоги торгов, доли от KBB, «был раньше», перепродажи) они используются всегда"><input type="checkbox" onchange="setPassed(this.checked)"${showPassed?' checked':''}> 🗄 архив: прошедшие торги (${d.passed_total||0})</label>`+(d.mhcsv_total||showMhcsv?` <label class="pickl" title="Машины из CSV-выгрузок Manheim (кнопка экспорта на сайте): их тысячи, и без галочки они не в общем списке и не в автоматических KBB и Carfax — иначе занимают весь список. Видны по кнопке площадки Manheim, по VIN и с этой галочкой. Для аналитики (перепродажи с CarMax, MMR, рынок) выгрузки используются всегда"><input type="checkbox" onchange="setMhcsv(this.checked)"${showMhcsv?' checked':''}> 📄 Manheim из выгрузок (${d.mhcsv_total||0})</label>`:'');
+ `<label class="pickl" title="Архив: машины, чьи торги уже прошли (день торгов закончился). Для поиска и отбора они не считаются — поэтому окно быстрое; галочка — показать их с полным расчётом (дольше, 5–10 с). Для аналитики (итоги торгов, доли от KBB, «был раньше», перепродажи) они используются всегда"><input type="checkbox" onchange="setPassed(this.checked)"${showPassed?' checked':''}> 🗄 архив: прошедшие торги (${d.passed_total||0})</label>`+` <label class="pickl" title="Машины Manheim (выгрузки CSV и сохранённые страницы поиска) в общем списке. Выключено — список только CarMax (и ACV / ADESA), программа их даже не считает — так в разы быстрее. Найти машину Manheim по VIN можно всегда. «🔁 Опт на Manheim» (MMR машин CarMax), перепродажи и повторный Carfax выгрузки Manheim читают всегда"><input type="checkbox" onchange="setManheimList(this.checked)"${d.manheim_on?' checked':''}> 🅼 Manheim в общем списке${d.manheim_on?'':' (выкл — только CarMax, быстрее)'}</label>`;
 if(!(gt[tab]>0)){const any=TABS.find(([g])=>gt[g]>0);if(any)tab=any[0]}
 $('tabs').innerHTML=TABS.map(([g,t])=>`<button type="button" class="tab${g===tab?' on':''}" onclick="setTab('${g}')">${t} <span class="cnt">${gt[g]||0}</span></button>`).join('')+
  (d.kbb_learning&&d.kbb_learning.n?`<div class="muted" style="margin:4px 0" title="Каждая машина, у которой была прикидка, а потом пришёл настоящий KBB, — урок для прикидки">Обучение KBB: уточнено ${d.kbb_learning.n} машин; прикидка ошибалась в среднем на ${d.kbb_learning.abs}% и была ${d.kbb_learning.bias>0?'выше':'ниже'} настоящего KBB на ${Math.abs(d.kbb_learning.bias)}%${d.kbb_learning.factor?` → прикидки теперь × ${d.kbb_learning.factor}`:' (поправка — от 5 уточнённых машин)'}</div>`:'')+

@@ -20,3 +20,5 @@ inbox.SENT_PATH = _TMP / "inbox_sent.json"
 # Само правило «время сохранения — из файла» проверяет SavedTimeTest (app.saved_time_from_file).
 app.saved_time_from_file = app.saved_time
 app.saved_time = app._mtime          # время файла; исчезнувший файл — 0, как в самой программе
+# Образцы Manheim в тестах разбора — в общем списке (в программе по умолчанию Manheim выключен; это проверяет ManheimSwitchTest).
+app.set_manheim(True)
