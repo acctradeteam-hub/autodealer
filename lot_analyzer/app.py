@@ -50,7 +50,7 @@ GROUPS = ("popular", "ev", "truck", "other")
 # Версия закладки (как LA_VERSION в tools/bookmarklet/save_auction_page.js): файлы старой закладки окно помечает.
 BOOKMARKLET_VERSION = "2026-10-07.1"
 EXTENSION_VERSION = "2.34"
-PROGRAM_VERSION = "2026-12-01.5"       # видно в окне; новая версия при запуске закрывает запущенную старую            # tools/kbb_extension/manifest.json — окно просит обновить старое
+PROGRAM_VERSION = "2026-12-01.6"       # видно в окне; новая версия при запуске закрывает запущенную старую            # tools/kbb_extension/manifest.json — окно просит обновить старое
 LOGGER_STATUS: dict = {}              # запись торгов (расширение 2.20+): шаг, счётчики, файл итогов
 LOGGER_FILE = re.compile(r"^auction_all_\d{4}-\d\d-\d\d_\d{4}\.csv$")
 KBB_WEEK_PATH = DATA_DIR / "kbb_week.json"        # «KBB на неделю»: у каких машин KBB уже спрашивали и сколько раз
@@ -3460,11 +3460,17 @@ async function loadStatus(){try{const s=await (await fetch('/api/load_status')).
  else $('stat').textContent='⏳ Считаю список…'}catch(e){}}
 function loadWatch(on){loadOn=on;clearTimeout(loadTimer);loadTimer=null;if(on){const tick=()=>{loadStatus();loadTimer=setTimeout(tick,2000)};loadTimer=setTimeout(tick,2500)}}
 let refreshCtl=null;
-async function refresh(){if(refreshCtl)refreshCtl.abort();const ctl=refreshCtl=new AbortController();const my=++refreshNo;loadWatch(true);
+/* Новый файл в «Загрузках» (KBB-автопилот сохраняет страницу каждые 2–3 с), а список ещё считается — не отменяем пересчёт,
+   а досчитываем и сразу считаем ещё раз. 30.11: после выгрузок Manheim (10 тыс. машин) пересчёт стал дольше 4 с, каждый новый
+   файл KBB отменял его — и окно не показывало список вовсе. Действия в окне (фильтры, поиск) — как раньше, сразу. */
+let refreshAgain=false;
+async function refresh(watch){if(watch===true&&refreshCtl){refreshAgain=true;return}
+ if(refreshCtl)refreshCtl.abort();const ctl=refreshCtl=new AbortController();const my=++refreshNo;loadWatch(true);
  try{const r=await fetch('/api/rows?'+params(),{signal:ctl.signal});const d=await r.json();
   if(d.error&&!d.rows){$('stat').textContent='⚠ Ошибка программы: '+d.error+' — подробности в data/errors.log (уходят Claude при «Отправке Claude»)';return}
   if(my===refreshNo){lastData=d;render(d)}}catch(e){if(e&&e.name==='AbortError')return;$('stat').textContent='Нет связи с программой: '+e}
- finally{if(my===refreshNo){loadWatch(false);refreshCtl=null;document.body.classList.remove('busy')}}}
+ finally{if(my===refreshNo){loadWatch(false);refreshCtl=null;document.body.classList.remove('busy');
+  if(refreshAgain){refreshAgain=false;setTimeout(()=>refresh(true),300)}}}}
 /* «📄 Carfax» у машины: расширение откроет отчёт на Carfax Online (carfaxonline.com/vhr/<VIN>) с вашим входом в Chrome
    на Mac, текст отчёта придёт в программу сам. Ход (открывается, нужен вход, получен, не вышло) — под машиной. */
 let CF={};
@@ -3904,7 +3910,7 @@ $('links').innerHTML=d.map(x=>`<a class="btn sec fg" href="${esc(x.url)}" target
 '<span class="muted" style="align-self:center">затем на каждой вкладке — закладка «💾 Сохранить для анализа»</span>'}
 async function saveLink(){await fetch('/api/links',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({q:$('q').value,auction:$('la').value,url:$('lu').value})});loadLinks()}
 let seenFiles='';
-async function watchFiles(){try{const r=await fetch('/api/files?hours='+encodeURIComponent($('hours').value));const t=await r.text();if(t!==seenFiles){seenFiles=t;refresh()}}catch(e){}}
+async function watchFiles(){try{const r=await fetch('/api/files?hours='+encodeURIComponent($('hours').value));const t=await r.text();if(t!==seenFiles){seenFiles=t;refresh(true)}}catch(e){}}
 drawModels();loadLinks();watchFiles();setInterval(watchFiles,4000);
 /* «Машина или VIN»: вставили VIN — ищем сразу; стёрли всё — обратно к списку; марка / модель, год, пробег — Enter. */
 let vinTimer=null,qWasVin=false;$('q').addEventListener('input',()=>{const v=vinOf($('q').value);clearTimeout(vinTimer);

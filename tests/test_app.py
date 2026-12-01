@@ -1824,6 +1824,14 @@ class CarmaxSiteCsvTest(unittest.TestCase):
         self.assertEqual((b["auction"], b["outcome"], b["remarks"]), ("CarMax Murrieta", "Sold", "купили вы"))
 
 
+class WatchRefreshTest(unittest.TestCase):
+    def test_new_file_does_not_cancel_list(self):
+        """30.11: KBB-автопилот сохранял файл каждые 2–3 с, пересчёт длился ~6 с — каждый новый файл отменял его, список не приходил."""
+        self.assertIn("async function refresh(watch){if(watch===true&&refreshCtl){refreshAgain=true;return}", app.PAGE)
+        self.assertIn("if(t!==seenFiles){seenFiles=t;refresh(true)}", app.PAGE)
+        self.assertIn("if(refreshAgain){refreshAgain=false;setTimeout(()=>refresh(true),300)}", app.PAGE)
+
+
 class ManheimExportListTest(unittest.TestCase):
     def test_export_rows_do_not_flood_list(self):
         """30.11: выгрузки Manheim (10 тыс. строк) заняли весь список — теперь только по площадке, галочке или VIN."""
