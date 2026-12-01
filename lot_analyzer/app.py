@@ -50,7 +50,7 @@ GROUPS = ("popular", "ev", "truck", "other")
 # Версия закладки (как LA_VERSION в tools/bookmarklet/save_auction_page.js): файлы старой закладки окно помечает.
 BOOKMARKLET_VERSION = "2026-10-07.1"
 EXTENSION_VERSION = "2.34"
-PROGRAM_VERSION = "2026-12-01.3"       # видно в окне; новая версия при запуске закрывает запущенную старую            # tools/kbb_extension/manifest.json — окно просит обновить старое
+PROGRAM_VERSION = "2026-12-01.4"       # видно в окне; новая версия при запуске закрывает запущенную старую            # tools/kbb_extension/manifest.json — окно просит обновить старое
 LOGGER_STATUS: dict = {}              # запись торгов (расширение 2.20+): шаг, счётчики, файл итогов
 LOGGER_FILE = re.compile(r"^auction_all_\d{4}-\d\d-\d\d_\d{4}\.csv$")
 KBB_WEEK_PATH = DATA_DIR / "kbb_week.json"        # «KBB на неделю»: у каких машин KBB уже спрашивали и сколько раз
@@ -68,11 +68,23 @@ NOTES_BG: dict = {}                   # «✍ Заметки фоном»: ка�
 _SAVED_TIMES: dict[tuple, float] = {}
 
 
+def _mtime(path: Path) -> float:
+    """Время файла; 0 — файла уже нет (переименовали, перенесли, ещё докачивается): такой файл просто пропускаем."""
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
 def saved_time(path: Path) -> float:
     """Когда страницу сохранили: из заголовка закладки (saved-at), из метки в имени (…_2026-10-05_1138),
     иначе время файла. Время файла меняется при копировании / переносе «Загрузок» — по нему старые списки
-    выглядели бы свежими."""
-    stat = path.stat()
+    выглядели бы свежими. 0 — файла уже нет (30.11: «Export (5).csv» переименовали, пока программа читала «Загрузки»,
+    и окно не показывало машины, пока список «Загрузок» не обновился)."""
+    try:
+        stat = path.stat()
+    except OSError:
+        return 0.0
     key = (path, stat.st_mtime)
     if key in _SAVED_TIMES:
         return _SAVED_TIMES[key]
@@ -266,7 +278,12 @@ class PageCache:
             return self._kbb.get(path)
 
     def rows(self, path: Path) -> list[dict[str, str]]:
-        mtime = path.stat().st_mtime
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:                          # файла уже нет (переименовали / перенесли) — прежний разбор или ничего
+            with self._lock:
+                cached = self._cache.get(path)
+            return [dict(r) for r in cached[1]] if cached else []
         with self._lock:
             cached = self._cache.get(path)
             if cached and cached[0] == mtime:
@@ -279,7 +296,10 @@ class PageCache:
             saved = self._from_disk(path, mtime)
             if saved is not None:
                 return saved
-            return self._parse(path, mtime)
+            try:
+                return self._parse(path, mtime)
+            except OSError:                      # файл исчез посреди разбора
+                return []
 
     def _parse(self, path: Path, mtime: float) -> list[dict[str, str]]:
         self.parsing = path.name
@@ -404,6 +424,8 @@ def find_pages(folders: list[Path], hours: float) -> list[Path]:
                 continue
             # Итоги торгов — за 30 дней, что бы ни стояло в «Файлы за, часов»: программу могли открыть через день-два.
             when = saved_time(path)
+            if not when:                         # файл исчез, пока читали папку
+                continue
             # Страницы аукционов — за UPCOMING_DAYS дней: машины с торгами впереди не пропадают через сутки, а уходят
             # вечером дня своих торгов («торги прошли»). «Файлы за, часов» — только для страниц без даты торгов.
             if when < cutoff and not (when >= time.time() - 30 * 86400 and results.is_results_file(path)) and not (
@@ -2228,10 +2250,10 @@ def make_handler(folders: list[Path], costs_path: Path, cache: PageCache):
                 if cargurus.import_files(folders):        # ответ CarGurus файлом cargurus*.csv
                     _SLOW_CACHE.pop("cargurus", None)
                 # + избранное CarMax: сняли звёздочку — окно пересчитывается сразу, не дожидаясь нового файла.
-                extra = [f"{path.name}:{path.stat().st_mtime:.0f}" for path in (FAVORITES_PATH, OWNERS_PATH, voice.LOCAL_PATH, voice.WINDOW_PATH, REJECTED_PATH, SITE_NOTES_PATH, PHOTOS_PATH, carfax.PATH, MANUAL_PATH, agent_auto.PATH) if path.exists()]
+                extra = [f"{path.name}:{_mtime(path):.0f}" for path in (FAVORITES_PATH, OWNERS_PATH, voice.LOCAL_PATH, voice.WINDOW_PATH, REJECTED_PATH, SITE_NOTES_PATH, PHOTOS_PATH, carfax.PATH, MANUAL_PATH, agent_auto.PATH) if path.exists()]
                 extra += [f"carfax-status:{v.get('at', 0)}" for v in CARFAX_STATUS.values()] + [f"carfax-login:{load_carfax_login()['at']}"]
                 voice.pull_soon()                     # заметки с телефона — раз в пару минут, в фоне
-                self._send(json.dumps([f"{p.name}:{p.stat().st_mtime:.0f}" for p in pages] + extra).encode("utf-8"))
+                self._send(json.dumps([f"{p.name}:{_mtime(p):.0f}" for p in pages] + extra).encode("utf-8"))
             elif url.path == "/api/remote_status":      # окно: доступ с телефона, расширение на Mac (для телефона)
                 self._send(json.dumps(remote.status(), ensure_ascii=False).encode("utf-8"))
             elif url.path == "/api/auto_kbb":           # окно: популярные без фото — KBB сразу, без кнопки
@@ -3098,7 +3120,7 @@ def main(argv: list[str] | None = None) -> int:
     # Отправка Claude (если включена в окне): новые файлы из «Загрузок» — в ваш закрытый репозиторий GitHub.
     inbox.start(lambda: [p for p in find_pages(folders, 72) if p.parent != Path("samples")]      # + PDF Carfax за 3 дня
                 + [p for p in (sorted(carfax.PDF_DIR.glob("*.pdf")) + sorted(carfax.PDF_DIR.glob("vrp_order_page_*.html")) if carfax.PDF_DIR.is_dir() else [])
-                   if p.stat().st_mtime > time.time() - 72 * 3600]
+                   if _mtime(p) > time.time() - 72 * 3600]
                 # + ответы агентов (CarGurus, Facebook) из «Загрузок» — открытые объявления, без ваших данных
                 + [p for f in folders if Path(f).is_dir() for p in Path(f).iterdir()
                    if p.is_file() and p.suffix.lower() in (".csv", ".txt") and re.search(r"cargurus|fb_market", p.name, re.I)

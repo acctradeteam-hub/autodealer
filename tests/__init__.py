@@ -19,4 +19,4 @@ inbox.SENT_PATH = _TMP / "inbox_sent.json"
 # Образцы страниц в tests/ сохранены давно (дата в имени): в тестах «свежесть» — по времени файла, как у скопированного образца.
 # Само правило «время сохранения — из файла» проверяет SavedTimeTest (app.saved_time_from_file).
 app.saved_time_from_file = app.saved_time
-app.saved_time = lambda path: path.stat().st_mtime
+app.saved_time = app._mtime          # время файла; исчезнувший файл — 0, как в самой программе

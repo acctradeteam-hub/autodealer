@@ -1824,6 +1824,28 @@ class CarmaxSiteCsvTest(unittest.TestCase):
         self.assertEqual((b["auction"], b["outcome"], b["remarks"]), ("CarMax Murrieta", "Sold", "купили вы"))
 
 
+class VanishingFileTest(unittest.TestCase):
+    def test_file_renamed_while_reading_downloads(self):
+        """30.11: «Export (5).csv» переименовали, пока программа читала «Загрузки», — окно падало (FileNotFoundError)."""
+        tmp = Path(tempfile.mkdtemp())
+        page = tmp / "CarMax_Member_Dashboard_2026-11-30_1117.html"
+        shutil.copy(FIXTURES / "carmax_watchlist.html", page)
+        ghost = tmp / "Export (5).csv"
+        real_iter, real_is_file = Path.iterdir, Path.is_file
+        with mock.patch.object(Path, "iterdir", lambda self: iter(list(real_iter(self)) + ([ghost] if self == tmp else []))), \
+                mock.patch.object(Path, "is_file", lambda self: True if self == ghost else real_is_file(self)):
+            found = app.find_pages([tmp], 24 * 365)
+        self.assertEqual([p.name for p in found], [page.name])
+        self.assertEqual((app.saved_time(ghost), app.saved_time_from_file(ghost)), (0.0, 0.0))
+        cache = app.PageCache()
+        self.assertTrue(cache.rows(page))
+        moved = tmp / "renamed.html"
+        page.rename(moved)
+        self.assertTrue(cache.rows(page))                 # прежний разбор, а не ошибка
+        self.assertEqual(app.PageCache().rows(page), [])
+        shutil.rmtree(tmp)
+
+
 class FavoritesTest(unittest.TestCase):
     def test_star_on_carmax_adds_car_and_asks_kbb(self):
         from lot_analyzer import app
