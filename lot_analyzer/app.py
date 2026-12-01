@@ -50,7 +50,7 @@ GROUPS = ("popular", "ev", "truck", "other")
 # Версия закладки (как LA_VERSION в tools/bookmarklet/save_auction_page.js): файлы старой закладки окно помечает.
 BOOKMARKLET_VERSION = "2026-10-07.1"
 EXTENSION_VERSION = "2.34"
-PROGRAM_VERSION = "2026-12-01.4"       # видно в окне; новая версия при запуске закрывает запущенную старую            # tools/kbb_extension/manifest.json — окно просит обновить старое
+PROGRAM_VERSION = "2026-12-01.5"       # видно в окне; новая версия при запуске закрывает запущенную старую            # tools/kbb_extension/manifest.json — окно просит обновить старое
 LOGGER_STATUS: dict = {}              # запись торгов (расширение 2.20+): шаг, счётчики, файл итогов
 LOGGER_FILE = re.compile(r"^auction_all_\d{4}-\d\d-\d\d_\d{4}\.csv$")
 KBB_WEEK_PATH = DATA_DIR / "kbb_week.json"        # «KBB на неделю»: у каких машин KBB уже спрашивали и сколько раз
@@ -1554,7 +1554,7 @@ def auto_kbb_cars(rows: list[dict], costs: dict, limit: int = 30) -> list[dict]:
     Только с торгами впереди, без настоящего KBB и не «ПРОПУСТИТЬ»."""
     out = []
     for r in rows:
-        if (r.get("popular") and r.get("no_photos") == "да" and not r.get("kbb_private_party_usd") and not r.get("passed")
+        if (r.get("popular") and r.get("no_photos") == "да" and not r.get("kbb_private_party_usd") and not r.get("passed") and not export_only(r)
                 and not r.get("rejected") and not r.get("auto_skip") and not str(r.get("calc_verdict", "")).startswith("ПРОПУСТИТЬ")
                 and (r.get("vin") or r.get("lot_number")) and r.get("year") and r.get("make") and r.get("odometer_miles")):
             car = {k: r.get(k, "") for k in ("vin", "lot_number", "year", "make", "model", "trim", "odometer_miles")}
@@ -1573,8 +1573,8 @@ def kbb_week_pool(row: dict) -> bool:
     кроме брендированного титула."""
     from .inspection import major_defects
 
-    if row.get("passed") or row.get("rejected") or row.get("branded_hidden") or row.get("tmu") or row.get("auto_skip"):
-        return False                                 # TMU — не интересны, KBB не берём; пробег > 170 000 — тоже
+    if row.get("passed") or row.get("rejected") or row.get("branded_hidden") or row.get("tmu") or row.get("auto_skip") or export_only(row):
+        return False                                 # TMU — не интересны, KBB не берём; пробег > 170 000 и выгрузки Manheim — тоже
     if not (row.get("vin") and row.get("year") and row.get("make") and parse_money(row.get("odometer_miles"))):
         return False
     if row.get("all_in"):
@@ -1647,7 +1647,8 @@ def carfax_auto_pool(row: dict) -> bool:
     if row.get("scanned"):
         return bool(row.get("vin") and not row.get("passed") and not row.get("rejected") and not row.get("carfax"))
     return bool(row.get("vin") and _real_kbb(row) and not row.get("passed") and not row.get("rejected") and not row.get("auto_skip")
-                and not row.get("branded_hidden") and not row.get("inspect_off") and not row.get("carfax") and not row.get("tmu"))
+                and not row.get("branded_hidden") and not row.get("inspect_off") and not row.get("carfax") and not row.get("tmu")
+                and not export_only(row))
 
 
 def load_carfax_login() -> dict:
@@ -1861,8 +1862,18 @@ def picked(row: dict) -> bool:
     return bool((row.get("kbb_private_party_usd") and not row.get("kbb_from_window_field")) or row.get("my_bid_from_window"))
 
 
+def export_only(row: dict) -> bool:
+    """Машина только из CSV-выгрузки Manheim (не с сохранённой страницы), и вы её не отбирали (ставка, заметка, «Беру»,
+    скан). 30.11: три выгрузки Manheim — 10 тыс. машин — заняли весь список (36 из первых 40), машины CarMax ушли вниз,
+    и KBB-автопилот брал KBB для Manheim. Такие машины — по кнопке площадки Manheim или галочке «Manheim из выгрузок»;
+    для аналитики (перепродажи, MMR, рынок) выгрузки используются всегда."""
+    return bool(row.get("from_export")) and not (row.get("my_proxy_usd") or row.get("favorite") or row.get("scanned")
+                                                 or row.get("phone_take") or row.get("window_note"))
+
+
 def by_place(rows: list[dict], q: dict) -> tuple[list[dict], list[list]]:
-    """Отбор по площадке (q["place"]) и «только отобранные» (q["picked"]); плюс список площадок со счётчиками."""
+    """Отбор по площадке (q["place"]) и «только отобранные» (q["picked"]); плюс список площадок со счётчиками.
+    Без выбранной площадки машины только из выгрузок Manheim (CSV) не показываются — галочка q["mhcsv"] их возвращает."""
     if q.get("picked") == "1":
         rows = [r for r in rows if picked(r)]
     counts: dict[str, int] = {}
@@ -1872,7 +1883,17 @@ def by_place(rows: list[dict], q: dict) -> tuple[list[dict], list[list]]:
     chosen = place_choice(q)
     if chosen:                                   # одна или несколько площадок («CarMax Chino|CarMax Oxnard»)
         rows = [r for r in rows if r["place"] in chosen]
+    elif q.get("mhcsv") != "1":
+        rows = [r for r in rows if not export_only(r)]
     return rows, places
+
+
+def export_places(rows: list[dict]) -> set[str]:
+    """Площадки, где все машины — только из выгрузок Manheim: в «📍 До 100 миль» их не берём (иначе снова весь Manheim)."""
+    seen: dict[str, bool] = {}
+    for r in rows:
+        seen[r["place"]] = seen.get(r["place"], True) and export_only(r)
+    return {p for p, only in seen.items() if only}
 
 
 def near_places(places: list[list], costs: dict) -> dict:
@@ -2060,7 +2081,7 @@ def make_handler(folders: list[Path], costs_path: Path, cache: PageCache):
                 # любая площадка и вкладка, прошедшие торги, убранные из избранного, страницы за неделю.
                 vin_q = re.sub(r"[^A-Z0-9]", "", q.get("vin", "").upper()) or looks_like_vin(q.get("q", ""))   # одно поле «Машина или VIN»
                 if len(vin_q) >= 6:
-                    q = {"hours": "168", "passed": "1", "removed_any": "1"}
+                    q = {"hours": "168", "passed": "1", "removed_any": "1", "mhcsv": "1"}       # по VIN — и машины из выгрузок Manheim
                     pages = find_pages(folders, 168)
                     rows = vin_rows(vin_q, folders, cache, load_costs(costs_path))
                 else:
@@ -2152,7 +2173,11 @@ def make_handler(folders: list[Path], costs_path: Path, cache: PageCache):
                 passed_total = sum(1 for r in rows if r.get("passed"))
                 if q.get("passed") != "1" and q.get("day") not in day_counts:       # прошедшие торги — скрыты (галочка «показать прошедшие»)
                     rows = [r for r in rows if not r.get("passed")]
+                before_place = rows
+                mhcsv_total = sum(1 for r in before_place if export_only(r))
                 rows, places = by_place(rows, q)
+                all_count = sum(1 for r in before_place if (q.get("mhcsv") == "1" or not export_only(r)) and (q.get("picked") != "1" or picked(r)))
+                exp_places = export_places(before_place) if q.get("mhcsv") != "1" else set()
                 total = len(rows)
                 all_rows = rows
                 hidden_total = 0          # список пуст, а машины на торгах есть — значит, всё спрятали фильтры окна
@@ -2219,7 +2244,8 @@ def make_handler(folders: list[Path], costs_path: Path, cache: PageCache):
                     files.append(item)
                 costs_now = load_costs(costs_path)
                 payload = {"rows": [window_row(r, costs_now) for r in rows], "files": files, "total": total, "places": places,
-                           "near": near_places(places, costs_now), "passed_total": passed_total, "returned_total": returned_total, "buyable_total": buyable_total, "rejected_total": rejected_total, "removed_total": removed_total, "vin_search": vin_q,
+                           "near": near_places([pl for pl in places if pl[0] not in exp_places], costs_now), "all_count": all_count, "mhcsv_total": mhcsv_total,
+                           "passed_total": passed_total, "returned_total": returned_total, "buyable_total": buyable_total, "rejected_total": rejected_total, "removed_total": removed_total, "vin_search": vin_q,
                            "days": sorted(day_counts.items()), "day": q.get("day", ""), "arrived_total": arrived_total, "bids_total": bids_total, "nottake_total": nottake_total, "nottake_bids": nottake_bids, "take_total": take_total, "take_nobid": take_nobid, "nophoto_total": nophoto_total, "kbb_learning": kbb_learning.summary(kbb_learning.load()["learned"]), "place": q.get("place", ""), "popular_total": sum(1 for r in all_rows if r.get("popular")),
                            "group_total": {g: sum(1 for r in all_rows if r.get("group") == g) for g in GROUPS},
                            "folders": [str(f) for f in folders], "hidden_total": hidden_total, "version": PROGRAM_VERSION, "carfax_status": CARFAX_STATUS, "carfax_login": load_carfax_login(),
@@ -3286,6 +3312,8 @@ function nearBtn(d){const n=d.near;if(!n||!n.places||!n.places.length)return '';
  return `<button type="button" class="tab${nearOn?' on':''}" data-p="${esc(n.places.map(([p])=>p).join('|'))}" onclick="toggleNear(this.dataset.p)" title="Все площадки в радиусе ${n.radius} миль от ${esc(n.zip)} одним списком (мили — примерно, по дороге): ${esc(list)}. Ещё раз — все площадки. Список — config/costs.json: near_places">📍 До ${n.radius} миль от ${esc(n.zip)} <span class="cnt">${sum}</span></button>`}
 function setPicked(on){try{localStorage.setItem('la-picked',on?'1':'')}catch(e){}refresh()}
 let showPassed=false;try{showPassed=localStorage.getItem('la-passed')==='1'}catch(e){}
+let showMhcsv=false;try{showMhcsv=localStorage.getItem('la-mhcsv')==='1'}catch(e){}
+function setMhcsv(on){showMhcsv=on;try{localStorage.setItem('la-mhcsv',on?'1':'')}catch(e){}refresh()}
 /* Сортировка списка: '' — по выгоде (как раньше), 'market' — средняя цена покупки на аукционе по возрастанию, 'market_desc' — по убыванию. */
 let sortBy='';try{sortBy=localStorage.getItem('la-sort')||''}catch(e){}
 /* Фильтр «Major-дефекты» (только CarMax): '' — выкл, engine, trans, both — оба сразу, any — любой из двух. */
@@ -3395,7 +3423,7 @@ function sepRow(x,seen){const t=Number(x.tier||0);if(sortBy||onlyBids||onlyNotTa
  return `<tr class="sep"><td colspan="11">${TIER_SEP[t]||''}</td></tr>`}
 const SORT_NOTE={'':'одним списком по «Прибыль по средней», сверху — самая большая (при равной прибыли, ±$250, выше — с лучшим Carfax); под чертой — что программа брать не советует',kbb:'по KBB Private Party, сверху — самый низкий (настоящий KBB, а нет его — прикидка ≈); без KBB — внизу',kbb_desc:'по KBB Private Party, сверху — самый высокий; без KBB — внизу',carfax:'сверху — лучшая история по Carfax (A — 1 владелец, без ДТП, сервис), при равной — бо́льшая прибыль; без отчёта Carfax — внизу',lane:'по линии и номеру: A/1, A/2 … затем B/1 … — каждая площадка отдельно',market:'сверху — самая низкая средняя цена покупки на аукционе',market_desc:'сверху — самая высокая средняя цена покупки на аукционе',profit:'сверху — самая большая прибыль при покупке по средней цене (одним списком, без деления по вердиктам)',profit_asc:'сверху — самая маленькая прибыль при покупке по средней цене'};
 function setPassed(on){showPassed=on;try{localStorage.setItem('la-passed',on?'1':'')}catch(e){}refresh()}
-const params=()=>new URLSearchParams({rejected:showRejected?'1':'',place,picked:$('picked').checked?'1':'',passed:showPassed?'1':'',sort:sortBy,defect:defectBy,returned:onlyReturned?'1':'',buyable:onlyBuyable?'1':'',day:saleDay,vin:vinOf($('q').value),hybrid:onlyHybrid?'1':'',removed:showRemoved?'1':'',arrived:onlyArrived?'1':'',bids:onlyBids?'1':'',nottake:onlyNotTake?'1':'',take:onlyTake?'1':'',models:models.join(','),q:vinOf($('q').value)?'':$('q').value,y1:$('y1').value,y2:$('y2').value,miles:$('miles').value,kbb1:$('kbb1').value,kbb2:$('kbb2').value,hours:$('hours').value,maxbid:$('maxbid').value,nophoto:$('nophoto').checked?'1':''});
+const params=()=>new URLSearchParams({rejected:showRejected?'1':'',place,picked:$('picked').checked?'1':'',passed:showPassed?'1':'',mhcsv:showMhcsv?'1':'',sort:sortBy,defect:defectBy,returned:onlyReturned?'1':'',buyable:onlyBuyable?'1':'',day:saleDay,vin:vinOf($('q').value),hybrid:onlyHybrid?'1':'',removed:showRemoved?'1':'',arrived:onlyArrived?'1':'',bids:onlyBids?'1':'',nottake:onlyNotTake?'1':'',take:onlyTake?'1':'',models:models.join(','),q:vinOf($('q').value)?'':$('q').value,y1:$('y1').value,y2:$('y2').value,miles:$('miles').value,kbb1:$('kbb1').value,kbb2:$('kbb2').value,hours:$('hours').value,maxbid:$('maxbid').value,nophoto:$('nophoto').checked?'1':''});
 /* Потолок: у «ПРОПУСТИТЬ» / «НЕВЫГОДНО» — серым (если всё же брать); нет потолка — коротко почему. */
 function ceilCell(x){const v=x.calc_verdict||'',off=/^(ПРОПУСТИТЬ|НЕВЫГОДНО)/.test(v);
  if(x.calc_max_bid_usd)return off?`<b class="ceil-off" title="${v.startsWith('ПРОПУСТИТЬ')?'Стоп-фактор в истории — потолок, если всё же брать':'Потолок ниже минимума — машина слишком дешёвая для оборота'}">${money(x.calc_max_bid_usd)}</b>`:`<b>${money(x.calc_max_bid_usd)}</b>`;
@@ -3459,10 +3487,10 @@ function render(d){if(d.version&&d.version!=='__PROG_V__'){location.reload();ret
  {const e=$('progerr');if(e){const list=d.errors||[];e.hidden=!list.length;e.innerHTML=list.length?`⚠ <b>Часть расчёта не сработала</b> — программа работает дальше без неё: ${list.map(esc).join(' · ')}. Подробности — в data/errors.log (уходит Claude при «Отправке Claude»).`:''}}if(d.carfax_status){for(const k in d.carfax_status)if(!CF[k]||CF[k].at<=d.carfax_status[k].at)CF[k]=d.carfax_status[k]}shown=d.rows;drawDays(d);drawKbbWeek(d);drawCarfaxAuto(d);drawFb(d);drawMkt();drawResale(d);drawFollowup(d);drawFlip(d);setTimeout(showFilters,0);const gt=d.group_total||{};if($('sortmark'))$('sortmark').textContent=sortBy==='market'?'↑':sortBy==='market_desc'?'↓':'⇅';if($('sortmark2'))$('sortmark2').textContent=sortBy==='profit'?'↓':sortBy==='profit_asc'?'↑':'⇅';
 if(nearOn&&d.near){const want=(d.near.places||[]).map(([p])=>p).join('|');if(want&&want!==place){setPlace(want,true);return}}
 {const have=new Set((d.places||[]).map(([p])=>p)),keep=placeList().filter(p=>have.has(p));if(place&&have.size&&keep.join('|')!==place){setPlace(keep.join('|'),nearOn);return}}
-$('places').innerHTML=`<span class="muted">Площадка:</span> <button type="button" class="tab${place?'':' on'}" onclick="setPlace('')">Все <span class="cnt">${(d.places||[]).reduce((a,[,n])=>a+n,0)}</span></button> `+nearBtn(d)+
+$('places').innerHTML=`<span class="muted">Площадка:</span> <button type="button" class="tab${place?'':' on'}" onclick="setPlace('')">Все <span class="cnt">${d.all_count!==undefined?d.all_count:(d.places||[]).reduce((a,[,n])=>a+n,0)}</span></button> `+nearBtn(d)+
  (d.places||[]).map(([p,n])=>`<button type="button" class="tab${placeList().includes(p)?' on':''}" onclick="togglePlace(this.dataset.p)" title="Нажмите ещё площадки — они добавятся в список; нажмите снова — уберётся" data-p="${esc(p)}">${esc(p)} <span class="cnt">${n}</span></button>`).join('')+
  `<label class="pickl" title="Только машины, которые вы отобрали: с KBB (вы его смотрели) или с вашей ставкой"><input id="picked" type="checkbox" onchange="setPicked(this.checked)"${$('picked')&&$('picked').checked?' checked':''}> только отобранные (KBB или ставка)</label>`+
- `<label class="pickl" title="Архив: машины, чьи торги уже прошли (день торгов закончился). Для поиска и отбора они не считаются — поэтому окно быстрое; галочка — показать их с полным расчётом (дольше, 5–10 с). Для аналитики (итоги торгов, доли от KBB, «был раньше», перепродажи) они используются всегда"><input type="checkbox" onchange="setPassed(this.checked)"${showPassed?' checked':''}> 🗄 архив: прошедшие торги (${d.passed_total||0})</label>`;
+ `<label class="pickl" title="Архив: машины, чьи торги уже прошли (день торгов закончился). Для поиска и отбора они не считаются — поэтому окно быстрое; галочка — показать их с полным расчётом (дольше, 5–10 с). Для аналитики (итоги торгов, доли от KBB, «был раньше», перепродажи) они используются всегда"><input type="checkbox" onchange="setPassed(this.checked)"${showPassed?' checked':''}> 🗄 архив: прошедшие торги (${d.passed_total||0})</label>`+(d.mhcsv_total||showMhcsv?` <label class="pickl" title="Машины из CSV-выгрузок Manheim (кнопка экспорта на сайте): их тысячи, и без галочки они не в общем списке и не в автоматических KBB и Carfax — иначе занимают весь список. Видны по кнопке площадки Manheim, по VIN и с этой галочкой. Для аналитики (перепродажи с CarMax, MMR, рынок) выгрузки используются всегда"><input type="checkbox" onchange="setMhcsv(this.checked)"${showMhcsv?' checked':''}> 📄 Manheim из выгрузок (${d.mhcsv_total||0})</label>`:'');
 if(!(gt[tab]>0)){const any=TABS.find(([g])=>gt[g]>0);if(any)tab=any[0]}
 $('tabs').innerHTML=TABS.map(([g,t])=>`<button type="button" class="tab${g===tab?' on':''}" onclick="setTab('${g}')">${t} <span class="cnt">${gt[g]||0}</span></button>`).join('')+
  (d.kbb_learning&&d.kbb_learning.n?`<div class="muted" style="margin:4px 0" title="Каждая машина, у которой была прикидка, а потом пришёл настоящий KBB, — урок для прикидки">Обучение KBB: уточнено ${d.kbb_learning.n} машин; прикидка ошибалась в среднем на ${d.kbb_learning.abs}% и была ${d.kbb_learning.bias>0?'выше':'ниже'} настоящего KBB на ${Math.abs(d.kbb_learning.bias)}%${d.kbb_learning.factor?` → прикидки теперь × ${d.kbb_learning.factor}`:' (поправка — от 5 уточнённых машин)'}</div>`:'')+

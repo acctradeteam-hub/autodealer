@@ -88,6 +88,7 @@ def read_export(path: Path) -> list[dict[str, str]]:
         main = live[0] if live else group[0]
         row = empty_row()
         row["source_file"], row["parsed_at"] = path.name, stamp
+        row["from_export"] = "1"         # строка из CSV-выгрузки (не со страницы): в общий список и автозапросы — нет
         row["auction"] = "Manheim"
         row["vin"] = vin
         row["year"] = (main.get("Year") or "").strip()

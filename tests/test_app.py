@@ -1824,6 +1824,38 @@ class CarmaxSiteCsvTest(unittest.TestCase):
         self.assertEqual((b["auction"], b["outcome"], b["remarks"]), ("CarMax Murrieta", "Sold", "купили вы"))
 
 
+class ManheimExportListTest(unittest.TestCase):
+    def test_export_rows_do_not_flood_list(self):
+        """30.11: выгрузки Manheim (10 тыс. строк) заняли весь список — теперь только по площадке, галочке или VIN."""
+        carmax = {"auction": "CarMax", "place": "CarMax Chino", "vin": "1HGCR2F30FA000101"}
+        export = {"auction": "Manheim", "place": "Manheim Riverside", "vin": "5TDKK3DC0BS086142", "from_export": "1"}
+        mine = {**export, "vin": "5TDKK3DC0BS086143", "my_proxy_usd": "5000"}           # ваша ставка — видна всегда
+        rows = [carmax, export, mine]
+        shown, places = app.by_place([dict(r) for r in rows], {})
+        self.assertEqual([r["vin"] for r in shown], [carmax["vin"], mine["vin"]])
+        self.assertEqual(dict(places), {"CarMax Chino": 1, "Manheim Riverside": 2})     # кнопка площадки Manheim осталась
+        self.assertEqual(len(app.by_place([dict(r) for r in rows], {"place": "Manheim Riverside"})[0]), 2)
+        self.assertEqual(len(app.by_place([dict(r) for r in rows], {"mhcsv": "1"})[0]), 3)
+        self.assertEqual(app.export_places([carmax, export]), {"Manheim Riverside"})
+        self.assertFalse(app.export_places([carmax, export, mine]))
+        car = {**export, "year": "2015", "make": "Toyota", "model": "Sienna", "odometer_miles": "90000", "kbb_private_party_usd": "9000",
+               "kbb_entered": "автопилот", "popular": "1"}
+        self.assertFalse(app.kbb_week_pool(car))
+        self.assertFalse(app.carfax_auto_pool(car))
+        self.assertTrue(app.carfax_auto_pool({**car, "from_export": ""}))
+
+    def test_export_csv_rows_marked(self):
+        from lot_analyzer import manheim_csv
+        tmp = Path(tempfile.mkdtemp())
+        path = tmp / "Export (5).csv"
+        path.write_text("Inventory,Vin,Year,Make,Model,Trim,Odometer Value,MMR,Condition Report Grade,Seller Name,Auction House,Pickup Location,Starts At,Lane,Run\n"
+                        "Simulcast,5TDKK3DC0BS086142,2011,Toyota,Sienna,LE,120000,6000,3.1,Dealer,Manheim Riverside,CA - Manheim Riverside,2026-12-01T16:30:00Z,12,40\n",
+                        encoding="utf-8")
+        rows = manheim_csv.read_export(path)
+        self.assertEqual(rows[0]["from_export"], "1")
+        shutil.rmtree(tmp)
+
+
 class VanishingFileTest(unittest.TestCase):
     def test_file_renamed_while_reading_downloads(self):
         """30.11: «Export (5).csv» переименовали, пока программа читала «Загрузки», — окно падало (FileNotFoundError)."""
