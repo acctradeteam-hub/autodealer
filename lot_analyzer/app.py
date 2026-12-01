@@ -50,7 +50,7 @@ GROUPS = ("popular", "ev", "truck", "other")
 # Версия закладки (как LA_VERSION в tools/bookmarklet/save_auction_page.js): файлы старой закладки окно помечает.
 BOOKMARKLET_VERSION = "2026-10-07.1"
 EXTENSION_VERSION = "2.34"
-PROGRAM_VERSION = "2026-11-30.3"       # видно в окне; новая версия при запуске закрывает запущенную старую            # tools/kbb_extension/manifest.json — окно просит обновить старое
+PROGRAM_VERSION = "2026-12-01.1"       # видно в окне; новая версия при запуске закрывает запущенную старую            # tools/kbb_extension/manifest.json — окно просит обновить старое
 LOGGER_STATUS: dict = {}              # запись торгов (расширение 2.20+): шаг, счётчики, файл итогов
 LOGGER_FILE = re.compile(r"^auction_all_\d{4}-\d\d-\d\d_\d{4}\.csv$")
 KBB_WEEK_PATH = DATA_DIR / "kbb_week.json"        # «KBB на неделю»: у каких машин KBB уже спрашивали и сколько раз
@@ -2949,7 +2949,7 @@ button{width:100%;margin-top:12px;font-size:18px;padding:12px;border:0;border-ra
 <form onsubmit="event.preventDefault();go()"><input id="pin" type="password" inputmode="numeric" autocomplete="one-time-code" autofocus><button>Войти</button></form>
 <div id="err" class="err"></div></div><script>
 async function go(){const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pin:document.getElementById('pin').value})});
- if(r.ok){location.href='/'}else{document.getElementById('err').textContent=r.status===429?'Слишком много попыток — подождите 15 минут':'Неверный PIN'}}
+ if(r.ok){location.href='/'+location.hash}else{document.getElementById('err').textContent=r.status===429?'Слишком много попыток — подождите 15 минут':'Неверный PIN'}}
 </script></body></html>"""
 
 
@@ -3174,6 +3174,7 @@ details.calc td{padding:2px 4px;border-bottom:1px dotted var(--line);white-space
 .scanbox{background:var(--card);color:var(--fg);width:100%;max-width:560px;max-height:94vh;overflow:auto;border-radius:16px 16px 0 0;padding:14px 14px 24px;box-shadow:0 -8px 30px rgba(0,0,0,.3)}
 .scanhead{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;font-size:17px}
 .scanphoto{display:flex;flex-direction:column;align-items:center;gap:3px;padding:18px 10px;border:2px dashed var(--acc);border-radius:12px;font-size:18px;font-weight:600;color:var(--acc);cursor:pointer;margin-bottom:10px;text-align:center}
+button.scanphoto{width:100%;background:var(--card);font:inherit;font-size:18px;font-weight:600}
 .scanbox form{display:flex;gap:8px;margin:8px 0;flex-wrap:nowrap}
 .scanbox form input{flex:1;font-size:17px;min-width:0}
 #scantext{text-transform:uppercase}
@@ -3871,7 +3872,7 @@ function scanSetPlace(p){scanPlace=p||'';try{localStorage.setItem('la-scan-place
 function scanPlaceHtml(){return scanPlace?`Площадка: <b>${esc(scanPlace)}</b> (номер лота ищу сначала здесь) · <a href="#" onclick="scanSetPlace('');return false">сбросить</a>`:''}
 function scanOpen(){let s=$('scansheet');if(!s){s=document.createElement('div');s.id='scansheet';s.className='scansheet';s.addEventListener('click',e=>{if(e.target===s)scanClose()});document.body.appendChild(s)}
  s.innerHTML=`<div class="scanbox"><div class="scanhead"><b>📷 Машина на площадке</b><button type="button" class="sec" onclick="scanClose()">✕</button></div>
-<label class="scanphoto">📷 Сфотографировать штрихкод VIN<span class="muted">наклейка на стойке водительской двери — снимите ближе и ровно</span><input id="scanfile" type="file" accept="image/*" capture="environment" hidden onchange="scanPhoto(this)"></label>
+${NATIVE_SCAN?`<button type="button" class="scanphoto" onclick="scanCamera()">📷 Навести камеру на штрихкод VIN<span class="muted">наклейка на стойке водительской двери — номер считается сам</span></button>`:`<label class="scanphoto">📷 Сфотографировать штрихкод VIN<span class="muted">наклейка на стойке водительской двери — снимите ближе и ровно</span><input id="scanfile" type="file" accept="image/*" capture="environment" hidden onchange="scanPhoto(this)"></label>`}
 <form onsubmit="event.preventDefault();scanSend({text:$('scantext').value})"><input id="scantext" placeholder="VIN, хвост VIN или лот B54" autocomplete="off" autocapitalize="characters" spellcheck="false"><button>Найти</button></form>
 <div class="muted">Табличка VIN под лобовым стеклом: Google Lens → выделите VIN → «Копировать» → вставьте сюда.</div><div id="scanplace" class="muted">${scanPlaceHtml()}</div>
 <div id="scanout"></div></div>`;s.hidden=false}
@@ -3903,7 +3904,7 @@ ${c.verdict?`<div><span class="pill ${cls(c.verdict)}">${esc(vHead(c.verdict))}<
 <div>Carfax: ${c.carfax?`<b>${esc(c.carfax)} · ${esc(c.carfax_score)}</b>${c.carfax_flags?' — '+esc(c.carfax_flags):''}`:scanState(a.carfax)}</div>
 ${a.need_miles?`<form onsubmit="event.preventDefault();scanSend({vin:'${esc(a.vin)}',miles:$('scanmiles').value})"><input id="scanmiles" inputmode="numeric" placeholder="пробег, например 125000"><button>KBB</button></form>`:''}
 <div class="muted">${a.listed?'✓ в списке (как со звёздочкой) · ':''}VIN ${esc(a.vin)}${a.mac?'':' · <b class="neg">расширение на Mac сейчас не на связи</b> — KBB выполнит, когда Chrome на Mac снова заработает (команда ждёт 15 минут)'}</div>
-<div class="scanacts"><button type="button" onclick="$('scanfile').click()">📷 Следующая машина</button><button type="button" class="sec" onclick="scanToList('${esc(a.vin)}')">Показать в списке</button></div></div>`}
+<div class="scanacts"><button type="button" onclick="scanCamera()">📷 Следующая машина</button><button type="button" class="sec" onclick="scanToList('${esc(a.vin)}')">Показать в списке</button></div></div>`}
 function scanShow(a){scanLast=a;scanRender(a);clearInterval(scanTimer);
  if(a.ok&&a.listed&&(!(a.car||{}).kbb&&/^запрошен/.test(a.kbb||'')||!(a.car||{}).carfax&&/^в очереди/.test(a.carfax||''))){let n=0;scanTimer=setInterval(()=>scanPoll(++n),20000)}}
 async function scanPoll(n){const a=scanLast;if(!a||n>18||$('scansheet').hidden){clearInterval(scanTimer);return}
@@ -3912,6 +3913,15 @@ async function scanPoll(n){const a=scanLast;if(!a||n>18||$('scansheet').hidden){
    carfax_flags:x.carfax_flags||'',verdict:x.calc_verdict||c.verdict,ceiling:x.calc_max_bid_if_defect_usd||x.calc_max_bid_usd||c.ceiling,market:x.market_estimate_usd||c.market});
   a.car=c;scanRender(a);if(c.kbb&&c.carfax)clearInterval(scanTimer)}catch(e){}}
 function scanToList(vin){scanClose();$('q').value=vin;searchNow()}
+/* Приложение «Аукцион: заметки» (Android): живой сканер штрихкодов Google вместо фото (window.Native.scan → onScan),
+   а его кнопка «📷 Скан VIN» открывает это окно с #scan=<штрихкод> (сразу карточка) или #scan (ввести VIN / лот). */
+const NATIVE_SCAN=!!(window.Native&&window.Native.scan);
+function scanCamera(){if(NATIVE_SCAN)window.Native.scan();else{const f=$('scanfile');if(f)f.click()}}
+window.onScan=t=>{if(!t)return;scanOpen();$('scantext').value=t;scanSend({text:t})};
+window.onScanError=m=>{if(!m)return;const o=$('scanout');if(o)o.innerHTML=`<p class="neg">${esc(m)}</p>`};
+function scanFromHash(){const m=/^#scan(?:=(.*))?$/.exec(location.hash||'');if(!m)return;history.replaceState(null,'',location.pathname+location.search);
+ scanOpen();let t='';try{t=m[1]?decodeURIComponent(m[1]):''}catch(e){t=m[1]||''}if(t){$('scantext').value=t;scanSend({text:t})}else $('scantext').focus()}
+window.addEventListener('hashchange',scanFromHash);scanFromHash();
 /* Кнопки фильтров (мои ставки, Беру, без фото, модели …) — отзываются сразу: нажатая подсвечивается, список приглушён до ответа. */
 document.addEventListener('click',e=>{const b=e.target.closest('.sortbar button.tab,#modelbtns button,button.tab[onclick^="set"]');if(!b)return;
  b.classList.toggle('on');b.classList.add('wait');document.body.classList.add('busy')},true);

@@ -28,6 +28,22 @@ $("macbtn").addEventListener("click", () => {
   if (!/^https?:\/\/[^\s]+$/.test(url)) { $("cfg").open = true; $("macurl").focus(); $("cfgstate").textContent = "Впишите адрес программы на Mac."; return; }
   if (window.Native && window.Native.open) window.Native.open(url); else window.open(url, "_blank");
 });
+/* «📷 Скан VIN»: сканер штрихкодов Google → окно программы на Mac здесь же, сразу с карточкой машины: она в списке,
+   KBB и Carfax запрошены. «⌨ VIN или лот» — то же окно, ввести VIN / хвост VIN / номер лота (B54) руками. */
+function macBase() {
+  const url = (store.get("vn-mac", "") || "").trim().replace(/\/+$/, "");
+  if (/^https?:\/\/[^\s]+$/.test(url)) return url;
+  $("cfg").open = true; $("macurl").focus(); $("cfgstate").textContent = "Впишите адрес программы на Mac.";
+  return "";
+}
+function openScan(text) { const base = macBase(); if (base) location.href = base + "/#scan" + (text ? "=" + encodeURIComponent(text) : ""); }
+$("scanbtn").addEventListener("click", () => {
+  if (!macBase()) return;
+  if (window.Native && window.Native.scan) window.Native.scan(); else openScan("");
+});
+$("typebtn").addEventListener("click", () => openScan(""));
+window.onScan = text => { if (text) openScan(text); };
+window.onScanError = msg => { if (msg) $("sync").textContent = msg; };
 $("token").value = store.get("vn-token", "");
 $("savecfg").addEventListener("click", () => {
   store.set("vn-repo", $("repo").value.trim()); store.set("vn-token", $("token").value.trim()); store.set("vn-mac", $("macurl").value.trim());

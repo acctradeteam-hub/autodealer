@@ -7,8 +7,8 @@ android {
         applicationId "com.lotanalyzer.voice"
         minSdk 24
         targetSdk 34
-        versionCode 9
-        versionName "1.8"
+        versionCode 10
+        versionName "1.9"
     }
     // Одна постоянная подпись: новая версия ставится поверх старой, адрес Mac и токен в телефоне сохраняются.
     // Ключ (voice-app.keystore) в git не хранится: сборка на GitHub берёт его из закрытого черновика релиза voice-app-key.
@@ -34,4 +34,9 @@ android {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
+}
+
+dependencies {
+    // «📷 Скан VIN»: готовый сканер штрихкодов Google (сервисы Google Play) — без разрешения на камеру в самом приложении.
+    implementation "com.google.android.gms:play-services-code-scanner:16.1.0"
 }

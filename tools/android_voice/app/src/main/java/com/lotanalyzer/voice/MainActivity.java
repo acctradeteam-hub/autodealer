@@ -7,9 +7,13 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.speech.RecognizerIntent;
 import android.webkit.JavascriptInterface;
+import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import com.google.mlkit.vision.barcode.common.Barcode;
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions;
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
@@ -18,6 +22,7 @@ import java.util.ArrayList;
  * «Аукцион: заметки» — список машин на осмотр из программы Lot Analyzer и заметки к ним.
  * Экран — assets/index.html в WebView; кнопка 🎤 вызывает распознавание речи Android (русский),
  * распознанный текст возвращается в страницу. Список и заметки — через ваш закрытый репозиторий GitHub.
+ * Кнопка «📷 Скан VIN» — сканер штрихкодов Google; карточка машины — окно программы на Mac (Tailscale) здесь же.
  */
 public class MainActivity extends Activity {
     private static final int VOICE = 1;
@@ -32,7 +37,23 @@ public class MainActivity extends Activity {
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);           // заметки и список хранятся в телефоне (localStorage)
         s.setAllowFileAccess(true);
-        web.setWebViewClient(new WebViewClient());
+        web.setWebViewClient(new WebViewClient() {
+            /** Внутри приложения — свои страницы и программа на Mac (адрес Tailscale 100.x.y.z); остальное (KBB, CarMax …) — в Chrome. */
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
+                Uri u = req.getUrl();
+                String host = u.getHost() == null ? "" : u.getHost();
+                if ("file".equals(u.getScheme()) || ("http".equals(u.getScheme()) && host.matches("^100\\.\\d+\\.\\d+\\.\\d+$"))) {
+                    return false;
+                }
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, u));
+                } catch (ActivityNotFoundException e) {
+                    send("onScanError", "Не нашлось браузера, чтобы открыть " + u);
+                }
+                return true;
+            }
+        });
         web.addJavascriptInterface(new Bridge(), "Native");
         setContentView(web);
         if (state != null) {
@@ -70,6 +91,23 @@ public class MainActivity extends Activity {
                 } catch (ActivityNotFoundException e) {
                     send("onVoiceError", "Не нашлось браузера, чтобы открыть " + url);
                 }
+            });
+        }
+
+        /** «📷 Скан VIN»: сканер штрихкодов Google (наклейка с VIN на стойке двери) → onScan(текст) в странице. */
+        @JavascriptInterface
+        public void scan() {
+            runOnUiThread(() -> {
+                GmsBarcodeScannerOptions options = new GmsBarcodeScannerOptions.Builder()
+                        .setBarcodeFormats(Barcode.FORMAT_CODE_39, Barcode.FORMAT_CODE_128, Barcode.FORMAT_QR_CODE,
+                                Barcode.FORMAT_DATA_MATRIX, Barcode.FORMAT_PDF417)
+                        .enableAutoZoom()                         // штрихкод далеко — сканер приблизит сам
+                        .build();
+                GmsBarcodeScanning.getClient(MainActivity.this, options).startScan()
+                        .addOnSuccessListener(code -> send("onScan", code.getRawValue() == null ? "" : code.getRawValue()))
+                        .addOnCanceledListener(() -> send("onScanError", ""))
+                        .addOnFailureListener(e -> send("onScanError",
+                                "Сканер не запустился: " + e.getMessage() + ". Нужны сервисы Google Play и интернет при первом запуске."));
             });
         }
 

@@ -209,6 +209,14 @@ class ScannedRowTest(unittest.TestCase):
         self.assertEqual(got["vin"], V3)
 
 
+class AppLinkTest(unittest.TestCase):
+    def test_window_opens_scan_from_app_link(self):
+        """Приложение «Аукцион: заметки» открывает окно с #scan=<штрихкод>; вход по PIN адрес с #scan не теряет."""
+        self.assertIn("scanFromHash", app.PAGE)
+        self.assertIn("window.Native.scan()", app.PAGE)               # живой сканер Google в приложении вместо фото
+        self.assertIn("location.href='/'+location.hash", app.LOGIN_PAGE)
+
+
 class ScanHttpTest(unittest.TestCase):
     def test_post_scan_and_phone_allowed(self):
         self.assertIn("/api/scan", remote.REMOTE_POST)

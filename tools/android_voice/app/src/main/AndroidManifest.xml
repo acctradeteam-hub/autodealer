@@ -9,7 +9,10 @@
         android:label="Аукцион: заметки"
         android:icon="@drawable/ic_launcher"
         android:allowBackup="true"
-        android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+        android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+        android:usesCleartextTraffic="true">
+        <!-- Программа на Mac открывается по адресу Tailscale http://100.x.y.z:8765 (закрытая сеть ваших устройств). -->
+        <meta-data android:name="com.google.mlkit.vision.DEPENDENCIES" android:value="barcode_ui" />
         <activity
             android:name=".MainActivity"
             android:exported="true"
