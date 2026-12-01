@@ -840,8 +840,18 @@ class FollowupTest(unittest.TestCase):
         self.assertEqual(fu.refresh(self.history, self.costs)["new"], 0)
         self.assertTrue(fu.again("5TDXK3DC1FS00000A"))
         self.assertEqual(fu.refresh(self.history, self.costs)["due"], 1)
-        self.assertEqual(fu.set_buyers(remove="JS Auto Sales, LLC", costs=self.costs), ["WILLYS AUTO", "ARICAL AUTOS", "AUTO SALES EXIM"])
+        self.assertEqual(fu.set_buyers(remove="JS Auto Sales, LLC", costs=self.costs), ["WILLYS AUTO", "ARICAL AUTOS", "AUTO SALES EXIM", "AD AUTO HOUSE"])
         self.assertIn("DAMAS INC", fu.set_buyers(add="Damas Inc", costs=self.costs))
+        # AD AUTO HOUSE добавлен позже: сняли сами — больше не возвращается
+        self.assertNotIn("AD AUTO HOUSE", fu.set_buyers(remove="AD AUTO HOUSE", costs=self.costs))
+        self.assertNotIn("AD AUTO HOUSE", fu.config(self.costs, fu.load())["buyers"])
+
+    def test_dealer_added_later_joins_edited_list_once(self) -> None:
+        """Список уже правили на странице до 01.12 (без AD AUTO HOUSE) — дилер добавляется один раз."""
+        fu = self.fu
+        fu.PATH.write_text(json.dumps({"cars": {}, "buyers": ["WILLYS AUTO", "DAMAS INC"]}), encoding="utf-8")
+        self.assertEqual(fu.config(self.costs, fu.load())["buyers"], ["WILLYS AUTO", "DAMAS INC", "AD AUTO HOUSE"])
+        self.assertTrue(fu.watched("AD AUTO HOUSE", fu.config(self.costs, fu.load())["buyers"]))
 
     def test_endpoint_and_window(self) -> None:
         self.results.save_history(self.history)

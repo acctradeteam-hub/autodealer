@@ -19,8 +19,24 @@ from .paths import DATA_DIR
 from .resale import _name, carmax_buys
 
 PATH = DATA_DIR / "followup.json"
-DEFAULTS = {"buyers": ["WILLYS AUTO", "JS AUTO SALES", "ARICAL AUTOS", "AUTO SALES EXIM"], "after_days": 21, "since_days": 45,
+DEFAULTS = {"buyers": ["WILLYS AUTO", "JS AUTO SALES", "ARICAL AUTOS", "AUTO SALES EXIM", "AD AUTO HOUSE"], "after_days": 21, "since_days": 45,
             "per_day": 20, "tries": 2, "retry_hours": 2, "gap_s": 20}
+
+
+# Дилеры, добавленные в список позже (01.12: AD AUTO HOUSE — европейский премиум, Murrieta / Oceanside / Chino).
+# Список уже правили на странице /followup — добавляем им один раз; сняли после этого — больше не возвращаем.
+ADD_ONCE = ("AD AUTO HOUSE",)
+
+
+def _add_once(data: dict) -> None:
+    done = data.setdefault("added_once", [])
+    buyers = data.get("buyers")
+    for name in ADD_ONCE:
+        if name in done:
+            continue
+        done.append(name)
+        if isinstance(buyers, list) and _name(name) not in {_name(b) for b in buyers}:
+            buyers.append(name)
 
 
 def load() -> dict:
@@ -30,6 +46,7 @@ def load() -> dict:
         data = {}
     data.setdefault("cars", {})
     data.setdefault("viewed_at", 0)
+    _add_once(data)
     return data
 
 
