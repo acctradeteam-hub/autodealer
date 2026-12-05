@@ -694,6 +694,11 @@ def save_pdf(vin: str, url: str, data: bytes) -> dict | None:
     return save(vin, url, text, source="pdf", pdf=str(path))
 
 
+def clean(s: dict | None) -> bool:
+    """Carfax без ДТП: «No accidents or damage reported», и нет рамы, полной гибели, подушек, проблем с титулом."""
+    return bool(s) and s.get("accidents") == 0 and not any(s.get(k) for k in ("structural", "total_loss", "airbags", "title"))
+
+
 def attach(rows: list[dict], engine_of=None) -> None:
     """Carfax — к машинам: итоги (по-английски), что настораживает, что смотреть на осмотре, сервис и календарь ТО.
     engine_of(row) — двигатель по VIN (NHTSA), если в отчёте его нет."""
@@ -725,6 +730,8 @@ def attach(rows: list[dict], engine_of=None) -> None:
             row["carfax_copy"] = "1" if vin in copies else ""          # страница отчёта с сайта целиком (/carfax/<VIN>/copy)
             pts, why = score(s, rec.get("hist")) if s else (None, [])
             row["carfax_score"] = str(pts) if pts is not None else ""     # оценка истории 0–100 и буква — порядок в списке, /carfax_stats
+            row["carfax_accidents"] = str(s["accidents"]) if s.get("accidents") is not None else ""
+            row["carfax_clean"] = "1" if clean(s) else ""                  # «🛡 Carfax без ДТП» в окне
             row["carfax_grade"] = grade(pts) if pts is not None else ""
             row["carfax_score_why"] = "; ".join(why) if why else ("чистая история: 1 владелец, без ДТП, сервис" if pts is not None else "")
             points = inspect_points(s)

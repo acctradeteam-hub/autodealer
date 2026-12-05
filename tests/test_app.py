@@ -249,6 +249,32 @@ class TestOneWindow(unittest.TestCase):
         self.assertEqual(sorted(r.get("vin") or r.get("lot_number") for r in got), sorted(r.get("vin") or r.get("lot_number") for r in want))
 
 
+    def test_carfax_clean_button(self) -> None:
+        """05.12: «🛡 Carfax без ДТП» — только машины, у которых Carfax есть и в нём нет ДТП, рамы, титула."""
+        from unittest import mock
+        self.assertTrue(carfax.clean({"accidents": 0, "owners": 1}))
+        for bad in ({"accidents": 1}, {"accidents": 0, "structural": True}, {"accidents": 0, "title": ["salvage"]}, {"accidents": None}, {}):
+            self.assertFalse(carfax.clean(bad), bad)
+        every = app.search_rows(app.find_pages([self.tmp], 168), app.PageCache(), load_costs(COSTS), "", archive=True)
+        vins = [r["vin"] for r in every if len(str(r.get("vin", ""))) == 17][:3]
+        self.assertEqual(len(vins), 3)
+        tmp = Path(tempfile.mkdtemp())
+        (tmp / "carfax.json").write_text(json.dumps({vins[0]: {"summary": {"accidents": 0, "owners": 1}},
+                                                      vins[1]: {"summary": {"accidents": 2, "owners": 1}},
+                                                      vins[2]: {"summary": {"accidents": 0, "structural": True}}}), encoding="utf-8")
+        with mock.patch.object(carfax, "PATH", tmp / "carfax.json"):
+            server = ThreadingHTTPServer(("127.0.0.1", 0), app.make_handler([self.tmp], COSTS, app.PageCache()))
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            base = f"http://127.0.0.1:{server.server_address[1]}"
+            try:
+                d = json.loads(urllib.request.urlopen(base + "/api/rows?passed=1&hours=168&cfclean=1").read())
+            finally:
+                server.shutdown()
+        self.assertEqual([r["vin"] for r in d["rows"]], [vins[0]])
+        self.assertEqual((d["cfclean_total"], d["cfx_total"]), (1, 3))
+        for part in ("🛡 Carfax без ДТП", "cfclean:onlyCfClean?'1':''", "onlyCfClean=false;refresh()}"):
+            self.assertIn(part, app.PAGE)
+
 
 class PhotoOpensLotTest(unittest.TestCase):
     """Нажатие на фото машины — лот в соседней вкладке (как «Открыть лот ↗»); видно, что фото нажимается."""
@@ -674,6 +700,63 @@ class AgentAutoTest(unittest.TestCase):
         for part in ("function agentBlock(s,A)", "🤖 Muse — сам (авто)", "авто раз в день", "agentRun('cg',MKT)", "/agent/cg", "CG_SHORTCUT", "type:'agent-tick'"):
             self.assertIn(part, app.PAGE)
 
+    def test_cargurus_through_muse(self) -> None:
+        """05.12: CarGurus через Muse — одно задание Muse за раз (сначала Facebook), ответ — по номеру задания в CarGurus;
+        не вышло — переключатель «через Claude в Chrome»."""
+        aa, t0 = self.aa, 1_800_000_000
+        self.assertEqual(aa.load()["cg"]["via"], "muse")
+        self.assertEqual(aa.muse_sources(), ["fb", "cg"])
+        aa.queue("cg", self.task("Open CarGurus.com …"), now=t0)
+        aa.queue("fb", self.task(), now=t0)
+        builds = {"fb": lambda: self.task(""), "cg": lambda: self.task("")}
+        s, job = aa.next_muse(builds, now=t0 + 10)
+        self.assertEqual(s, "fb")
+        self.assertIsNone(aa.next_muse(builds, now=t0 + 70))                                # Muse занят Facebook — CarGurus ждёт
+        self.assertEqual(aa.owner(job["id"]), "fb")
+        aa.report("fb", job["id"], "done", "ok", now=t0 + 600)
+        s, job = aa.next_muse(builds, now=t0 + 660)
+        self.assertEqual((s, job["text"]), ("cg", "Open CarGurus.com …"))
+        self.assertEqual(aa.owner(job["id"]), "cg")
+        self.assertEqual(aa.owner(""), "")
+        aa.set_via("cg", "claude")                                                          # не вышло — через Claude в Chrome
+        self.assertEqual((aa.muse_sources(), aa.load()["cg"]["job"]), (["fb"], None))
+        aa.queue("cg", self.task("Open CarGurus.com …"), now=t0 + 700)
+        self.assertIsNone(aa.next_muse(builds, now=t0 + 760))                               # Muse его не берёт
+        self.assertEqual(aa.summary()["cg"]["via"], "claude")
+
+    def test_cargurus_through_muse_endpoints(self) -> None:
+        from unittest import mock
+        server = ThreadingHTTPServer(("127.0.0.1", 0), app.make_handler([self.tmp], COSTS, app.PageCache()))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+
+        def post(path: str, body: dict, la: bool = True) -> dict:
+            req = urllib.request.Request(base + path, data=json.dumps(body).encode(),
+                                         headers={"Content-Type": "application/json", **({"X-LA": "1"} if la else {})})
+            return json.loads(urllib.request.urlopen(req).read())
+        cg_csv = self.CSV.replace("city,days_listed", "city,days_on_market")
+        try:
+            with mock.patch.object(self.fb, "task", lambda rows, costs, now=None, src=self.fb.FB, vins=None: self.task("")), \
+                 mock.patch.object(self.cg, "task", lambda rows, costs, now=None, vins=None: self.task("Open CarGurus.com …\nReply ONLY with CSV")):
+                self.assertTrue(post("/api/agent_run", {"src": "cg"}, la=False)["ok"])     # кнопка «🤖 CarGurus — сам (Muse)»
+                job = post("/api/agent_next", {"src": "fb"})                               # расширение спрашивает как обычно
+                self.assertEqual((job["src"], job["url"]), ("cg", "https://muse.ai/"))
+                self.assertIn("Open CarGurus.com", job["text"])
+                self.assertIn("honda|odyssey|2013-2015|80000-120000", self.cg.load()["asked"])
+                out = post("/api/agent_report", {"src": "fb", "id": job["id"], "state": "done", "text": "Here:\n" + cg_csv})
+                self.assertTrue(out["close"])
+                self.assertEqual(len(self.cg.load()["listings"]), 2)                       # в CarGurus, не в Facebook
+                self.assertEqual(len(self.fb.load()["listings"]), 0)
+                self.assertEqual(self.aa.summary()["cg"]["last"]["state"], "done")
+                post("/api/agent_auto", {"src": "cg", "via": "claude"}, la=False)          # переключатель в окне
+                self.assertEqual(self.aa.summary()["cg"]["via"], "claude")
+                self.assertTrue(post("/api/agent_run", {"src": "cg"}, la=False)["ok"])
+                self.assertEqual(post("/api/agent_next", {"src": "fb"}), {})               # Muse CarGurus больше не берёт
+        finally:
+            server.shutdown()
+        for part in ("🤖 CarGurus — сам (Muse)", "agentVia('claude')", "agentVia('muse')", "cgMuse()"):
+            self.assertIn(part, app.PAGE)
+
     def test_extension_muse(self) -> None:
         ext = Path(__file__).resolve().parent.parent / "tools" / "kbb_extension"
         manifest = json.loads((ext / "manifest.json").read_text(encoding="utf-8"))
@@ -1018,7 +1101,7 @@ class CarGurusTest(unittest.TestCase):
                  "kbb_private_party_usd": "13000", "popular": "да"}]
         with mock.patch.object(cargurus, "PATH", tmp / "cargurus.json"), mock.patch.object(fb_market, "PATH", tmp / "fb.json"):
             t = cargurus.task(rows, costs, now=1_800_000_000)
-            self.assertIn("On CarGurus.com", t["text"])
+            self.assertIn("Open CarGurus.com", t["text"])
             self.assertIn("within 50 miles", t["text"])
             self.assertIn("group,year,make,model,trim,miles,price,imv,deal,days_on_market,distance,city,seller,url", t["text"])
             self.assertIn("G1: Toyota Sienna 2013-2015, 120,000-160,000 miles", t["text"])
@@ -1074,7 +1157,7 @@ class CarGurusTest(unittest.TestCase):
         self.assertIn('type="file"', app.PAGE)
         self.assertIn("function srcFile(s,f)", app.PAGE)
         self.assertIn("ondrop=", app.PAGE)
-        for part in ("🅲 CarGurus (Claude в Chrome)", "📋 Задание для CarGurus", "🅲 CG", "function cmpLinks(raw)"):
+        for part in ("🅲 CarGurus'", "📋 Задание для CarGurus", "🅲 CG", "function cmpLinks(raw)"):
             self.assertIn(part, app.PAGE)
 
 

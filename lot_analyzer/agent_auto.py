@@ -6,9 +6,13 @@ Muse (Facebook Marketplace): расширение Chrome раз в минуту 
   — по кнопке «🤖 Muse сам» в окне (общее — группы без свежих цен; или по машинам, отмеченным «🛒 Рынок»);
   — само раз в день (вкл. в окне: «Авто»), после часа hour, если есть группы без свежих цен; лимит агента бережём —
     те же правила, что у ручного задания (refresh_days, asked_wait_days, max_groups).
-CarGurus (Claude в Chrome): чужое расширение программа нажимать не может, поэтому наоборот — ярлык (shortcut) Claude
-в Chrome по расписанию открывает страницу программы /agent/cg: там задание и поле для ответа; Claude делает задание
-на CarGurus, вставляет CSV в поле и нажимает «Load» — ответ сразу в программе.
+CarGurus — два пути (в окне переключатель «через Muse / через Claude в Chrome», via):
+  — muse (с 05.12, пробуем): то же, что Facebook — расширение отдаёт задание CarGurus в Muse; одно задание Muse за раз
+    (сначала Facebook, потом CarGurus); ответ расширение присылает как обычно, программа по номеру задания понимает,
+    что это CarGurus;
+  — claude: чужое расширение программа нажимать не может, поэтому наоборот — ярлык (shortcut) Claude в Chrome по
+    расписанию открывает страницу программы /agent/cg: там задание и поле для ответа; Claude делает задание на
+    CarGurus, вставляет CSV в поле и нажимает «Load» — ответ сразу в программе.
 Состояние — data/agent_auto.json.
 """
 
@@ -25,6 +29,7 @@ PATH = DATA_DIR / "agent_auto.json"
 SOURCES = ("fb", "cg")
 STALE_S = 45 * 60          # задание взято, а ответа нет 45 минут — считаем, что не вышло (вкладку закрыли, Mac уснул …)
 DEFAULT_HOUR = 19          # «Авто»: раз в день после 19:00
+VIAS = ("muse", "claude")  # кто делает задание CarGurus: Muse (через расширение) или Claude в Chrome (ярлык)
 
 
 def load() -> dict:
@@ -39,6 +44,8 @@ def load() -> dict:
         st.setdefault("last_auto_day", "")
         st.setdefault("job", None)
         st.setdefault("last", None)
+        if st.get("via") not in VIAS:
+            st["via"] = "muse"
     return data
 
 
@@ -63,6 +70,48 @@ def set_auto(s: str, on: bool, hour: int | None = None) -> dict:
         st["hour"] = int(hour)
     _save(data)
     return st
+
+
+def set_via(s: str, via: str) -> dict:
+    """CarGurus: через Muse или через Claude в Chrome. Сменили — незаконченное задание прежнего пути снимаем."""
+    if via not in VIAS:
+        raise ValueError(f"unknown via {via!r}")
+    data = load()
+    st = data[_src(s)]
+    if st["via"] != via:
+        st["via"], st["job"] = via, None
+    _save(data)
+    return st
+
+
+def muse_sources(data: dict | None = None) -> list[str]:
+    """Чьи задания делает Muse (через расширение): Facebook всегда, CarGurus — если выбран путь «через Muse»."""
+    data = load() if data is None else data
+    return ["fb"] + (["cg"] if data["cg"]["via"] == "muse" else [])
+
+
+def owner(job_id: str) -> str:
+    """Чьё это задание — по номеру (расширение присылает ответ Muse одинаково для Facebook и CarGurus)."""
+    data = load()
+    return next((s for s in SOURCES if job_id and (data[s].get("job") or {}).get("id") == job_id), "")
+
+
+def next_muse(builds: dict[str, Callable[[], dict]], now: float | None = None, local_now: time.struct_time | None = None) -> tuple[str, dict] | None:
+    """Расширение спрашивает раз в минуту: следующее задание для Muse — Facebook, потом CarGurus (если через Muse).
+    Muse делает одно задание за раз: пока любое идёт — новых не даём."""
+    now = time.time() if now is None else now
+    data = load()
+    srcs = muse_sources(data)
+    for s in srcs:
+        _expire(data[s], now)
+    _save(data)
+    if any(_busy(data[s].get("job"), now) for s in srcs):
+        return None
+    for s in srcs:
+        job = next_job(s, builds[s], now, local_now)
+        if job:
+            return s, job
+    return None
 
 
 def _busy(job: dict | None, now: float) -> bool:
@@ -190,7 +239,7 @@ def summary(now: float | None = None) -> dict:
         job = st.get("job")
         if job and job.get("state") in ("taken", "sent") and not _busy(job, now):
             job = None
-        out[s] = {"auto": st["auto"], "hour": st["hour"], "job": public(job), "last": st.get("last")}
+        out[s] = {"auto": st["auto"], "hour": st["hour"], "job": public(job), "last": st.get("last"), "via": st["via"]}
     return out
 
 

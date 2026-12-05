@@ -1,4 +1,5 @@
-"""CarGurus: IMV (Instant Market Value) и конкуренты в радиусе 50 миль — через Claude в Chrome на Mac.
+"""CarGurus: IMV (Instant Market Value) и конкуренты в радиусе 50 миль — через Muse (как Facebook, с 05.12 пробуем)
+или через Claude в Chrome на Mac (agent_auto.py: переключатель в окне).
 
 CarGurus не даёт открытого API с ценами рынка, а к вашему браузеру программа в облаке не подключается. Поэтому так же,
 как с Facebook (Muse): программа готовит короткое задание по группам машин-кандидатов (марка, модель, три года, пробег),
@@ -23,7 +24,7 @@ DEALS = ("great", "good", "fair", "high", "overpriced")
 
 
 def _intro(cfg: dict) -> str:
-    return (f"On CarGurus.com (I am signed in), search used cars near ZIP {cfg['zip']} within {cfg['radius_miles']} miles. For each line "
+    return (f"Open CarGurus.com and search used cars near ZIP {cfg['zip']} within {cfg['radius_miles']} miles. For each line "
             f"below, list up to {cfg['per_group']} current listings of that car: same make and model, model year within the range, mileage "
             "within the range (±10,000 is OK). Skip salvage / rebuilt / frame damage titles and listings without a price.\n"
             "For every listing give: price; IMV = CarGurus Instant Market Value shown in the deal badge or price analysis (\"IMV of $…\", "
