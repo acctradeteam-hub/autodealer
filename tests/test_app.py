@@ -301,6 +301,39 @@ class TestOneWindow(unittest.TestCase):
         for part in ("📄 Только с титулом", "titled:onlyTitled?'1':''", "localStorage.getItem('la-titled')"):
             self.assertIn(part, app.PAGE)
 
+    def test_title_trouble_at_the_end(self) -> None:
+        """05.12: без титула (Title absent) и брендированный титул — в самом конце списка при любой сортировке,
+        кроме «💰 Мои ставки» и «лот: A1, A2 …»."""
+        from lot_analyzer.bid import title_trouble
+        self.assertEqual(title_trouble({"auction_notes": "Altered suspension, Title absent"}, ""), "нет титула")
+        self.assertEqual(title_trouble({"auction_notes": "Title branded - miles exempt"}, ""), "брендированный титул")
+        self.assertEqual(title_trouble({}, "Salvage title"), "брендированный титул")
+        self.assertEqual(title_trouble({"auction_notes": "No title issues, 1 owner"}, "No salvage"), "")
+        self.assertEqual(app.list_tier({"calc_verdict": "МОЖНО: до $5,000", "title_trouble": "нет титула"}), 2)
+        self.assertEqual(app.list_tier({"calc_verdict": "МОЖНО: до $5,000"}), 0)
+        every = app.search_rows(app.find_pages([self.tmp], 168), app.PageCache(), load_costs(COSTS), "", archive=True)
+        absent = [r for r in every if r.get("title_trouble")]
+        self.assertTrue(all(app.list_tier(r) in (2, 3) for r in absent))
+        cars = [dict(r, title_trouble="") for r in every if len(str(r.get("vin", ""))) == 17][:4]
+        cars[0]["title_trouble"] = "нет титула"
+        cars[1]["title_trouble"] = "брендированный титул"
+        for i, c in enumerate(cars):
+            c.update(calc_profit_market_usd=str(9000 - 1000 * i), lot_number=f"A/{i + 1}", group="popular",
+                     auction=cars[0]["auction"], location=cars[0]["location"], place=cars[0].get("place", ""))
+        with mock.patch.object(app, "search_rows", return_value=cars):
+            server = ThreadingHTTPServer(("127.0.0.1", 0), app.make_handler([self.tmp], COSTS, app.PageCache()))
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            base = f"http://127.0.0.1:{server.server_address[1]}"
+            got = lambda qs: [r["vin"] for r in json.loads(urllib.request.urlopen(base + "/api/rows?passed=1&hours=168&" + qs).read())["rows"]]
+            try:
+                want = [cars[2]["vin"], cars[3]["vin"], cars[0]["vin"], cars[1]["vin"]]
+                self.assertEqual(got(""), want)                            # по выгоде
+                self.assertEqual(got("sort=profit"), want)                 # прибыль ↓ — всё равно в конце
+                self.assertEqual(got("sort=lane"), [c["vin"] for c in cars])   # по лотам — как идут на торгах
+            finally:
+                server.shutdown()
+        self.assertIn("▼ В самом конце — интересны меньше всего: без титула на руках (Title absent)", app.PAGE)
+
 
 class PhotoOpensLotTest(unittest.TestCase):
     """Нажатие на фото машины — лот в соседней вкладке (как «Открыть лот ↗»); видно, что фото нажимается."""
@@ -4019,8 +4052,12 @@ class KbbFilterTest(unittest.TestCase):
             for sort, sign in (("kbb", 1), ("kbb_desc", -1)):
                 got = get("sort=" + sort)
                 for g in {r.get("group") for r in got}:                                       # внутри вкладки — по KBB
-                    vals = [sign * app.kbb_value(r) for r in got if r.get("group") == g and app.kbb_value(r)]
-                    self.assertEqual(vals, sorted(vals), (sort, g))
+                    part = [r for r in got if r.get("group") == g]
+                    last = [app.title_last(r) for r in part]
+                    self.assertEqual(last, sorted(last), (sort, g))                           # без титула / бренд — в самом конце
+                    for end in (False, True):
+                        vals = [sign * app.kbb_value(r) for r in part if app.title_last(r) == end and app.kbb_value(r)]
+                        self.assertEqual(vals, sorted(vals), (sort, g, end))
         finally:
             server.shutdown()
             shutil.rmtree(tmp)

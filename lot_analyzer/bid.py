@@ -62,6 +62,8 @@ _SKIP_TEXT = {
 _TMU = r"not[\s-]*actual(\s*mile)?|\btmu\b|true mileage unknown|mileage unknown"
 # Не стоп-фактор, но продать машину нельзя, пока нет титула.
 _TITLE_ABSENT = r"title absent|title (delay|missing)|no title(?!\s*(issues?|problems?))|титул отсутств"
+# «Title branded - not actual miles / miles exempt»: брендированный титул, как его пишет CarMax в замечаниях.
+_TITLE_BRANDED = r"title\s*branded|branded\s*title|title\s*brand\b"
 # Калифорния: для оформления понадобится форма REG 227 (дубликат титула).
 _POSSIBLE_227 = r"(possible|app) 227|\breg[\s-]?227\b"
 # Продавец пишет «не на ходу», даже если отчёт говорит обратное.
@@ -81,6 +83,20 @@ def _positive_hits(text: str, pattern: str) -> list[re.Match]:
 def title_absent(text: str) -> bool:
     """«Title absent» / «Title delay» / «No title» в замечаниях аукциона (без отрицания перед ним) — титула на руках нет."""
     return bool(_positive_hits(squeeze(text or ""), _TITLE_ABSENT))
+
+
+def title_trouble(row: dict[str, str], history_text: str | None = None) -> str:
+    """Титул, который вам интересен меньше всего: «нет титула» (Title absent / delay / No title) или «брендированный титул»
+    (salvage / rebuilt / lemon …, Title branded). Такие машины — в самом конце списка в окне. Иначе ''."""
+    if history_text is None:
+        history_text = input_from_row(row).history_text
+    text = _words_to_digits(squeeze(" | ".join(str(x) for x in (history_text, row.get("auction_notes", ""), row.get("defects", ""),
+                                                                 row.get("site_notes", "")) if x)))
+    if _positive_hits(text, _TITLE_ABSENT):
+        return "нет титула"
+    if _positive_hits(text, _SKIP_PATTERNS["branded_title"]) or _positive_hits(text, _TITLE_BRANDED):
+        return "брендированный титул"
+    return ""
 
 
 _NUMBER_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
@@ -974,6 +990,7 @@ def apply_to_rows(rows: list[dict[str, str]], costs: dict, estimator=None) -> No
             row["profit_at_my_bid_items"] += f" = {'−' if total < 0 else ''}{_usd(abs(total))}"
         # TMU (пробег не подтверждён): вам не интересны — в самом низу списка, без KBB, Carfax и осмотра.
         row["tmu"] = "1" if _positive_hits(_words_to_digits(squeeze(data.history_text)), _TMU) else ""
+        row["title_trouble"] = title_trouble(row, data.history_text)
         row["risk_soft"] = ""
         if row["calc_verdict"].startswith("РИСК: "):
             reasons = row["calc_verdict"][len("РИСК: "):].split("; ")[0].split(", ")

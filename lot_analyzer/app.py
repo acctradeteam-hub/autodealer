@@ -50,7 +50,7 @@ GROUPS = ("popular", "ev", "truck", "other")
 # Версия закладки (как LA_VERSION в tools/bookmarklet/save_auction_page.js): файлы старой закладки окно помечает.
 BOOKMARKLET_VERSION = "2026-10-07.1"
 EXTENSION_VERSION = "2.34"
-PROGRAM_VERSION = "2026-12-01.10"       # видно в окне; новая версия при запуске закрывает запущенную старую            # tools/kbb_extension/manifest.json — окно просит обновить старое
+PROGRAM_VERSION = "2026-12-01.11"       # видно в окне; новая версия при запуске закрывает запущенную старую            # tools/kbb_extension/manifest.json — окно просит обновить старое
 LOGGER_STATUS: dict = {}              # запись торгов (расширение 2.20+): шаг, счётчики, файл итогов
 LOGGER_FILE = re.compile(r"^auction_all_\d{4}-\d\d-\d\d_\d{4}\.csv$")
 KBB_WEEK_PATH = DATA_DIR / "kbb_week.json"        # «KBB на неделю»: у каких машин KBB уже спрашивали и сколько раз
@@ -2003,16 +2003,19 @@ def verdict_rank(verdict: str) -> float:
 
 def list_tier(row: dict[str, str]) -> int:
     """Часть списка в окне: 0 — можно брать (МОЖНО, ОСМОТР, «РИСК: …; МОЖНО», НУЖЕН KBB — с прикидкой KBB тоже; без
-    титула на руках и REG 227 — тоже здесь, с лишними днями в расчёте); 1 — программа брать не советует (невыгодно, дороже
-    потолка, нет оценки, ПРОПУСТИТЬ); 2 — брендированный титул (salvage / rebuilt / lemon) — в самом низу, и «РИСК» с ним
-    тоже; 3 — уже проданы."""
+    REG 227 — тоже здесь, с лишними днями в расчёте); 1 — программа брать не советует (невыгодно, дороже потолка, нет оценки,
+    ПРОПУСТИТЬ); 2 — в самом низу: без титула на руках (Title absent), брендированный титул (salvage / rebuilt / lemon,
+    Title branded) и TMU — вам интересны меньше всего (05.12); 3 — уже проданы."""
     verdict = row.get("calc_verdict", "")
     rank = verdict_rank(verdict)
     if rank >= 4.5:
         return 3
-    if "брендированный титул" in verdict.split("; ")[0] or row.get("tmu"):
-        return 2                                     # брендированный титул и TMU (пробег не подтверждён) — не интересны
-    return 0 if rank <= 0.5 else 1
+    return 2 if title_last(row) else 0 if rank <= 0.5 else 1
+
+
+def title_last(row: dict[str, str]) -> bool:
+    """Без титула, брендированный титул, TMU — в самом конце списка при любой сортировке окна."""
+    return bool(row.get("title_trouble") or row.get("tmu") or "брендированный титул" in row.get("calc_verdict", "").split("; ")[0])
 
 
 PROFIT_STEP = 250              # при прибыли в пределах одного шага выше — машина с лучшим Carfax
@@ -2295,6 +2298,10 @@ def make_handler(folders: list[Path], costs_path: Path, cache: PageCache):
                         except ValueError:
                             return None
                     rows = sorted(rows, key=lambda r: (value(r) is None, sign * (value(r) or 0)))
+                # Без титула, брендированный титул, TMU — интересны меньше всего: в самом конце при любой сортировке (05.12).
+                # Не трогаем: «💰 Мои ставки» (ваши ставки — по прибыли) и «лот: A1, A2 …» (как идут машины на торгах).
+                if not vin_q and q.get("bids") != "1" and q.get("sort") != "lane":
+                    rows = [r for r in rows if not title_last(r)] + [r for r in rows if title_last(r)]
                 # По SHOW_ROWS из каждой части: одна не вытесняет другие.
                 rows = [r for g in GROUPS for r in [x for x in rows if x.get("group") == g][:SHOW_ROWS]]
                 kbb_cfg = load_costs(costs_path).get("kbb_page") or {}
@@ -3213,7 +3220,7 @@ def make_remote_handler(folders: list[Path], costs_path: Path, cache: PageCache)
 
 def window_row(r: dict, costs: dict) -> dict:
     """Машина — для окна (список и ответ на новую ставку)."""
-    return {**{k: r.get(k, "") for k in COLUMNS}, "kbb_entered": r.get("kbb_entered", ""), "kbb_url": r.get("kbb_url", ""), "popular": r.get("popular", ""),
+    return {**{k: r.get(k, "") for k in COLUMNS}, "title_trouble": r.get("title_trouble", ""), "tmu": r.get("tmu", ""), "kbb_entered": r.get("kbb_entered", ""), "kbb_url": r.get("kbb_url", ""), "popular": r.get("popular", ""),
             "group": r.get("group", "other"), "profit_at_my_bid_usd": r.get("profit_at_my_bid_usd", ""), "profit_at_my_bid_items": r.get("profit_at_my_bid_items", ""),
             "seen_before": r.get("seen_before", ""), "passed": r.get("passed", ""), "scanned": r.get("scanned", ""),
             "insp_why": inspection.on_list(r), "inspect_off": r.get("inspect_off", ""), "tier": list_tier(r),
@@ -3576,7 +3583,7 @@ function sortHead(){setSort(sortBy==='market'?'market_desc':'market')}
 function sortProfit(){setSort(sortBy==='profit'?'profit_asc':'profit')}
 /* «По выгоде»: части списка — с подписанной чертой между ними, чтобы было видно, где начинается следующая. */
 const TIER_SEP={1:'▼ Ниже — что программа брать не советует: невыгодно, дороже потолка, нет оценки, «ПРОПУСТИТЬ» (рама / кузов …). Тоже по прибыли, сверху — самая большая',
- 2:'▼ Не интересны: брендированный титул (salvage / rebuilt / lemon …) и TMU — пробег не подтверждён (Not actual miles)',3:'▼ Уже проданы'};
+ 2:'▼ В самом конце — интересны меньше всего: без титула на руках (Title absent), брендированный титул (salvage / rebuilt / lemon, Title branded) и TMU — пробег не подтверждён (Not actual miles)',3:'▼ Уже проданы'};
 function sepRow(x,seen){const t=Number(x.tier||0);if(sortBy||onlyBids||onlyNotTake||!t||seen[t])return '';seen[t]=1;
  return `<tr class="sep"><td colspan="11">${TIER_SEP[t]||''}</td></tr>`}
 const SORT_NOTE={'':'одним списком по «Прибыль по средней», сверху — самая большая (при равной прибыли, ±$250, выше — с лучшим Carfax); под чертой — что программа брать не советует',kbb:'по KBB Private Party, сверху — самый низкий (настоящий KBB, а нет его — прикидка ≈); без KBB — внизу',kbb_desc:'по KBB Private Party, сверху — самый высокий; без KBB — внизу',carfax:'сверху — лучшая история по Carfax (A — 1 владелец, без ДТП, сервис), при равной — бо́льшая прибыль; без отчёта Carfax — внизу',lane:'по линии и номеру: A/1, A/2 … затем B/1 … — каждая площадка отдельно',market:'сверху — самая низкая средняя цена покупки на аукционе',market_desc:'сверху — самая высокая средняя цена покупки на аукционе',profit:'сверху — самая большая прибыль при покупке по средней цене (одним списком, без деления по вердиктам)',profit_asc:'сверху — самая маленькая прибыль при покупке по средней цене'};
