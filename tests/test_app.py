@@ -334,6 +334,17 @@ class TestOneWindow(unittest.TestCase):
                 server.shutdown()
         self.assertIn("▼ В самом конце — интересны меньше всего: без титула на руках (Title absent)", app.PAGE)
 
+    def test_vin_box_above_the_list(self) -> None:
+        """05.12: поиск по VIN прямо над списком (то же, что поле вверху); нашли — окно само к списку; клавиша / — туда."""
+        page = app.PAGE
+        bar, table = page.index('<form id="vinbar"'), page.index('<tbody id="rows">')
+        self.assertLess(page.index('id="stat"'), bar)
+        self.assertLess(bar, table)
+        self.assertNotIn("<table", page[bar:page.index("</form>", bar)])
+        for part in ('id="q2"', "function vinBarGo()", "function vinBarClear()", "render(d);listJumpNow()", "listJump=true;vinTimer=setTimeout(refresh,250)",
+                     "$('q').dispatchEvent(new Event('input'))", "if(e.key!=='/'", "seen[t]||vinOf($('q').value))return ''"):
+            self.assertIn(part, page)
+
 
 class PhotoOpensLotTest(unittest.TestCase):
     """Нажатие на фото машины — лот в соседней вкладке (как «Открыть лот ↗»); видно, что фото нажимается."""

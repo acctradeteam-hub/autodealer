@@ -50,7 +50,7 @@ GROUPS = ("popular", "ev", "truck", "other")
 # Версия закладки (как LA_VERSION в tools/bookmarklet/save_auction_page.js): файлы старой закладки окно помечает.
 BOOKMARKLET_VERSION = "2026-10-07.1"
 EXTENSION_VERSION = "2.34"
-PROGRAM_VERSION = "2026-12-01.11"       # видно в окне; новая версия при запуске закрывает запущенную старую            # tools/kbb_extension/manifest.json — окно просит обновить старое
+PROGRAM_VERSION = "2026-12-01.12"       # видно в окне; новая версия при запуске закрывает запущенную старую            # tools/kbb_extension/manifest.json — окно просит обновить старое
 LOGGER_STATUS: dict = {}              # запись торгов (расширение 2.20+): шаг, счётчики, файл итогов
 LOGGER_FILE = re.compile(r"^auction_all_\d{4}-\d\d-\d\d_\d{4}\.csv$")
 KBB_WEEK_PATH = DATA_DIR / "kbb_week.json"        # «KBB на неделю»: у каких машин KBB уже спрашивали и сколько раз
@@ -3345,6 +3345,8 @@ form.top{gap:8px}form.top input{padding:7px 8px;min-width:0}form.top .w-q{width:
 input#q{min-width:240px}button,a.btn{font:inherit;padding:8px 14px;border-radius:8px;border:1px solid var(--acc);background:var(--acc);color:#fff;cursor:pointer;text-decoration:none;display:inline-block}
 a.btn.sec,button.btn.sec{background:transparent;color:var(--acc)}button.btn.bad{border-color:var(--bad);color:var(--bad)}button.wait{opacity:.6;cursor:progress}a.mmrlink{color:var(--acc);text-decoration:underline dotted}body.busy #rows{opacity:.55;transition:opacity .12s}div.remarks{font-size:12px;margin-top:3px;max-width:420px}div.remarks mark{background:#f6d5d5;color:inherit;padding:0 2px;border-radius:3px}th.sorth{cursor:pointer;text-decoration:underline dotted}.sortbar{display:inline-flex;flex-wrap:wrap;gap:6px;align-items:center;margin-left:12px}#notesstate.bad{color:var(--bad)}.links{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
 table{width:100%;border-collapse:collapse;font-size:13px}th,td{padding:6px 4px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+.vinbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:6px 0;padding:6px 8px;border:1px solid var(--line);border-radius:10px;background:var(--bg)}
+.vinbar input{width:260px;max-width:100%;font-family:ui-monospace,Menlo,monospace;text-transform:uppercase;min-width:0}
 th{position:sticky;top:0;z-index:3;background:var(--card);font-weight:600;box-shadow:0 1px 0 var(--line)}td.num{text-align:right;white-space:nowrap}.wrap{overflow:auto;max-height:calc(100vh - 24px);overscroll-behavior:contain}
 .v-ok{background:var(--okbg);color:var(--ok)}.v-bad{background:var(--badbg);color:var(--bad)}.v-mid{background:var(--midbg);color:var(--mid)}
 .pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600}details summary{cursor:pointer;color:var(--muted)}
@@ -3432,7 +3434,7 @@ button.scanphoto{width:100%;background:var(--card);font:inherit;font-size:18px;f
 <form onsubmit="event.preventDefault();saveLink()" style="margin-top:8px"><label>Аукцион<input id="la" placeholder="ACV"></label>
 <label>Ссылка из адресной строки<input id="lu" style="min-width:420px" placeholder="https://app.acvauctions.com/marketplace?..."></label><button>Запомнить</button></form></details>
 </div>
-<div class="card"><div id="places" class="tabs"><input id="picked" type="checkbox" hidden></div><div id="days" class="tabs"></div><div id="auto" class="muted" style="margin:2px 0 4px"></div><div id="joinst" class="muted" style="margin:2px 0 4px"></div><div id="kbbweek" class="muted" style="margin:2px 0 4px"></div><div id="cfauto" class="muted" style="margin:2px 0 4px"></div><div id="fbm" class="muted" style="margin:2px 0 4px"></div><div id="cgm" class="muted" style="margin:2px 0 4px"></div><div id="rsl" class="muted" style="margin:2px 0 4px"></div><div id="fup" class="muted" style="margin:2px 0 4px"></div><div id="flp" class="muted" style="margin:2px 0 4px"></div><div id="mktbar" class="mktbar" hidden></div><div id="fbpanel" class="fbpanel" hidden></div><div id="tabs" class="tabs"></div><div id="filters" class="muted" style="margin:4px 0"></div><div id="stat" class="muted">—</div><div class="wrap"><table><thead><tr>
+<div class="card"><div id="places" class="tabs"><input id="picked" type="checkbox" hidden></div><div id="days" class="tabs"></div><div id="auto" class="muted" style="margin:2px 0 4px"></div><div id="joinst" class="muted" style="margin:2px 0 4px"></div><div id="kbbweek" class="muted" style="margin:2px 0 4px"></div><div id="cfauto" class="muted" style="margin:2px 0 4px"></div><div id="fbm" class="muted" style="margin:2px 0 4px"></div><div id="cgm" class="muted" style="margin:2px 0 4px"></div><div id="rsl" class="muted" style="margin:2px 0 4px"></div><div id="fup" class="muted" style="margin:2px 0 4px"></div><div id="flp" class="muted" style="margin:2px 0 4px"></div><div id="mktbar" class="mktbar" hidden></div><div id="fbpanel" class="fbpanel" hidden></div><div id="tabs" class="tabs"></div><div id="filters" class="muted" style="margin:4px 0"></div><div id="stat" class="muted">—</div><form id="vinbar" class="vinbar" onsubmit="event.preventDefault();vinBarGo()" autocomplete="off"><b>🔎 VIN</b><input id="q2" placeholder="VIN или последние 6+ знаков" spellcheck="false" autocomplete="off" title="Поиск по VIN прямо над списком: вставили VIN — машина сразу здесь, ниже. То же, что поле «Машина или VIN» вверху. Клавиша / — сюда"><button>Найти</button><button type="button" id="q2x" class="tab" onclick="vinBarClear()" hidden>✕ весь список</button><span class="muted">клавиша <b>/</b> — сразу сюда</span></form><div class="wrap"><table><thead><tr>
 <th>Фото</th><th style="width:290px">Машина</th><th>Пробег</th><th title="Ваша оценка машины на осмотре — из приложения «Аукцион: заметки» (1–5 звёзд), и решение «Беру» / «Не беру»">Моя оценка</th><th title="Ваша ставка (proxy bid): впишите — сохранится, попадёт в заметку на CarMax («MP …»), прибыль при ней — под полем. Ниже — текущая ставка на сайте">Наша ставка</th><th class="kbbcell">KBB</th><th class="w110 sorth" onclick="sortHead()" title="Средняя цена покупки на аукционе: за сколько такая машина обычно уходит на этом аукционе (медиана по итогам торгов). Нажмите — сортировка по ней: от низкой к высокой, ещё раз — наоборот">Средняя покупка<br>на аукционе <span id="sortmark">⇅</span></th><th class="w110 sorth" onclick="sortProfit()" title="Нажмите — сортировка по прибыли при покупке по средней цене: сверху самая большая, одним списком; ещё раз — наоборот">Прибыль при покупке<br>по средней цене <span id="sortmark2">⇅</span></th><th>Потолок</th><th style="width:230px">Вердикт</th><th>Торги / итог</th></tr></thead>
 <tbody id="rows"></tbody></table></div></div>
 <div class="card muted" id="files"></div>
@@ -3584,7 +3586,7 @@ function sortProfit(){setSort(sortBy==='profit'?'profit_asc':'profit')}
 /* «По выгоде»: части списка — с подписанной чертой между ними, чтобы было видно, где начинается следующая. */
 const TIER_SEP={1:'▼ Ниже — что программа брать не советует: невыгодно, дороже потолка, нет оценки, «ПРОПУСТИТЬ» (рама / кузов …). Тоже по прибыли, сверху — самая большая',
  2:'▼ В самом конце — интересны меньше всего: без титула на руках (Title absent), брендированный титул (salvage / rebuilt / lemon, Title branded) и TMU — пробег не подтверждён (Not actual miles)',3:'▼ Уже проданы'};
-function sepRow(x,seen){const t=Number(x.tier||0);if(sortBy||onlyBids||onlyNotTake||!t||seen[t])return '';seen[t]=1;
+function sepRow(x,seen){const t=Number(x.tier||0);if(sortBy||onlyBids||onlyNotTake||!t||seen[t]||vinOf($('q').value))return '';seen[t]=1;
  return `<tr class="sep"><td colspan="11">${TIER_SEP[t]||''}</td></tr>`}
 const SORT_NOTE={'':'одним списком по «Прибыль по средней», сверху — самая большая (при равной прибыли, ±$250, выше — с лучшим Carfax); под чертой — что программа брать не советует',kbb:'по KBB Private Party, сверху — самый низкий (настоящий KBB, а нет его — прикидка ≈); без KBB — внизу',kbb_desc:'по KBB Private Party, сверху — самый высокий; без KBB — внизу',carfax:'сверху — лучшая история по Carfax (A — 1 владелец, без ДТП, сервис), при равной — бо́льшая прибыль; без отчёта Carfax — внизу',lane:'по линии и номеру: A/1, A/2 … затем B/1 … — каждая площадка отдельно',market:'сверху — самая низкая средняя цена покупки на аукционе',market_desc:'сверху — самая высокая средняя цена покупки на аукционе',profit:'сверху — самая большая прибыль при покупке по средней цене (одним списком, без деления по вердиктам)',profit_asc:'сверху — самая маленькая прибыль при покупке по средней цене'};
 function setPassed(on){showPassed=on;try{localStorage.setItem('la-passed',on?'1':'')}catch(e){}refresh()}
@@ -3633,7 +3635,7 @@ async function refresh(watch){if(watch===true&&refreshCtl){refreshAgain=true;ret
  if(refreshCtl)refreshCtl.abort();const ctl=refreshCtl=new AbortController();const my=++refreshNo;loadWatch(true);
  try{const r=await fetch('/api/rows?'+params(),{signal:ctl.signal});const d=await r.json();
   if(d.error&&!d.rows){$('stat').textContent='⚠ Ошибка программы: '+d.error+' — подробности в data/errors.log (уходят Claude при «Отправке Claude»)';return}
-  if(my===refreshNo){lastData=d;render(d)}}catch(e){if(e&&e.name==='AbortError')return;$('stat').textContent='Нет связи с программой: '+e}
+  if(my===refreshNo){lastData=d;render(d);listJumpNow()}}catch(e){if(e&&e.name==='AbortError')return;$('stat').textContent='Нет связи с программой: '+e}
  finally{if(my===refreshNo){loadWatch(false);refreshCtl=null;document.body.classList.remove('busy');
   if(refreshAgain){refreshAgain=false;setTimeout(()=>refresh(true),300)}}}}
 /* «📄 Carfax» у машины: расширение откроет отчёт на Carfax Online (carfaxonline.com/vhr/<VIN>) с вашим входом в Chrome
@@ -4086,8 +4088,20 @@ async function watchFiles(){try{const r=await fetch('/api/files?hours='+encodeUR
 drawModels();loadLinks();watchFiles();setInterval(watchFiles,4000);
 /* «Машина или VIN»: вставили VIN — ищем сразу; стёрли всё — обратно к списку; марка / модель, год, пробег — Enter. */
 let vinTimer=null,qWasVin=false;$('q').addEventListener('input',()=>{const v=vinOf($('q').value);clearTimeout(vinTimer);
- if(v){$('stat').innerHTML=`<b>🔎 Ищу VIN ${esc(v)}…</b>`;vinTimer=setTimeout(refresh,250)}
+ if(v){$('stat').innerHTML=`<b>🔎 Ищу VIN ${esc(v)}…</b>`;listJump=true;vinTimer=setTimeout(refresh,250)}
  else if(qWasVin||!$('q').value.trim()){searchNote='';vinTimer=setTimeout(refresh,250)}qWasVin=!!v;if(v)searchNote='VIN '+v});
+/* 🔎 VIN прямо над списком (05.12): то же, что «Машина или VIN» вверху, но рядом со списком — не надо крутить вверх-вниз.
+   Нашли по VIN (здесь или вверху) — окно само прокручивается к списку. Клавиша / — в это поле. */
+let listJump=false;
+function listJumpNow(){const b=$('vinbar'),q=$('q2'),vin=vinOf($('q').value);if(!b||!q)return;
+ if(document.activeElement!==q)q.value=vin?$('q').value.trim():'';$('q2x').hidden=!vin;
+ if(listJump&&vin){listJump=false;const w=b.nextElementSibling;if(w)w.scrollTop=0;b.scrollIntoView({behavior:'smooth',block:'start'})}}
+function vinBarGo(){const v=$('q2').value.trim();$('q').value=v;listJump=!!vinOf(v);searchNow()}
+function vinBarClear(){$('q2').value='';$('q').value='';searchNote='';qWasVin=false;listJump=false;$('q2x').hidden=true;refresh()}
+$('q2').addEventListener('input',()=>{const raw=$('q2').value.trim();if(raw&&!vinOf(raw))return;$('q').value=raw;$('q').dispatchEvent(new Event('input'))});
+document.addEventListener('keydown',e=>{if(e.key!=='/'||e.ctrlKey||e.metaKey||e.altKey)return;const t=e.target;
+ if(t&&(/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)||t.isContentEditable))return;const q=$('q2');if(!q)return;
+ e.preventDefault();$('vinbar').scrollIntoView({behavior:'smooth',block:'start'});q.focus();q.select()});
 /* Enter в любом поле — «Показать» сразу (не дожидаясь прежнего обновления списка). */
 let searchNote='';
 function searchNow(){const v=$('q').value.trim(),vin=vinOf(v);searchNote=vin?'VIN '+vin:(v?'«'+v+'»':'');
