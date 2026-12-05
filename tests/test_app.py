@@ -228,12 +228,16 @@ class TestOneWindow(unittest.TestCase):
         self.assertTrue(hit("accord", "Honda", "Accord Hybrid EX-L"))
         self.assertFalse(hit("accord", "Honda", "Accord Crosstour EX"))
         self.assertFalse(hit("corolla", "Toyota", "Corolla Cross LE"))
+        self.assertTrue(hit("cx5", "Mazda", "CX-5 Grand Touring"))     # 05.12: кнопка Mazda CX-5
+        self.assertTrue(hit("cx5", "Mazda", "CX5 Touring"))
+        for other in ("CX-50 Premium", "CX-30 2.5 S", "MX-5 Miata", "CX-9 Touring", "Mazda3 Touring"):
+            self.assertFalse(hit("cx5", "Mazda", other), other)
         server = ThreadingHTTPServer(("127.0.0.1", 0), app.make_handler([self.tmp], COSTS, app.PageCache()))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         base = f"http://127.0.0.1:{server.server_address[1]}"
         try:
             page = urllib.request.urlopen(base + "/").read().decode("utf-8")
-            for name in ("Honda Civic", "Toyota Corolla", "Toyota Camry", "Honda Accord"):
+            for name in ("Honda Civic", "Toyota Corolla", "Toyota Camry", "Honda Accord", "Mazda CX-5"):
                 self.assertIn(name, page)
             every = json.loads(urllib.request.urlopen(base + "/api/rows?passed=1").read())["rows"]
             got = json.loads(urllib.request.urlopen(base + "/api/rows?passed=1&models=civic,camry,accord").read())["rows"]
