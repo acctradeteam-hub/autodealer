@@ -3691,6 +3691,8 @@ class KeyAndCameraTest(unittest.TestCase):
             self.assertIn("кнопка POWER", vin_features.key_note(prius))
             self.assertIn("гибрид", vin_features.key_note(dict(prius, model="Avalon Hybrid", trim="XLE Touring", year="2013")))
             self.assertIn("гибрид", vin_features.key_note(dict(prius, make="Lexus", model="CT 200h", trim="Base")))
+            self.assertIn("ключ-карта", vin_features.key_note(dict(prius, make="Tesla", model="Model 3", trim="Long Range", year="2019")))
+            self.assertIn("Leaf", vin_features.key_note(dict(prius, make="Nissan", model="Leaf", trim="SV", year="2013")))
             # похожие машины: та же модель и комплектация соседнего года (решает ближайший), та же модель ±1 год — единогласно
             crv = {"vin": "X1", "year": "2014", "make": "Honda", "model": "CR-V", "trim": "EX", "location": "Oceanside, CA"}
             vin_features.learn(crv, ["Ключ в замке"])
