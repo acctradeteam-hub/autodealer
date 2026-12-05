@@ -3692,6 +3692,12 @@ class KeyAndCameraTest(unittest.TestCase):
             self.assertIn("гибрид", vin_features.key_note(dict(prius, model="Avalon Hybrid", trim="XLE Touring", year="2013")))
             self.assertIn("гибрид", vin_features.key_note(dict(prius, make="Lexus", model="CT 200h", trim="Base")))
             self.assertIn("ключ-карта", vin_features.key_note(dict(prius, make="Tesla", model="Model 3", trim="Long Range", year="2019")))
+            # 05.12: A/172 Oceanside — 2011 Lexus IS 250, A/175 — 2015 Mazda3 i Grand Touring
+            self.assertIn("Lexus IS", vin_features.key_note(dict(prius, make="Lexus", model="IS", trim="250 Base", year="2011")))
+            self.assertIn("Mazda3", vin_features.key_note(dict(prius, make="Mazda", model="Mazda3", trim="I Grand Touring", year="2015")))
+            self.assertIn("CX-5", vin_features.key_note(dict(prius, make="Mazda", model="CX-5", trim="2016.5 Touring", year="2016")))
+            self.assertEqual(vin_features.start_type(dict(prius, make="Mazda", model="CX-5", trim="Sport", year="2015"))[0], "")
+            self.assertEqual(vin_features.start_type(dict(prius, make="Lexus", model="ES", trim="330 Base", year="2004"))[0], "")
             self.assertIn("Leaf", vin_features.key_note(dict(prius, make="Nissan", model="Leaf", trim="SV", year="2013")))
             # похожие машины: та же модель и комплектация соседнего года (решает ближайший), та же модель ±1 год — единогласно
             crv = {"vin": "X1", "year": "2014", "make": "Honda", "model": "CR-V", "trim": "EX", "location": "Oceanside, CA"}
