@@ -78,6 +78,11 @@ def _positive_hits(text: str, pattern: str) -> list[re.Match]:
     return hits
 
 
+def title_absent(text: str) -> bool:
+    """«Title absent» / «Title delay» / «No title» в замечаниях аукциона (без отрицания перед ним) — титула на руках нет."""
+    return bool(_positive_hits(squeeze(text or ""), _TITLE_ABSENT))
+
+
 _NUMBER_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
                  "один": 1, "два": 2, "две": 2, "три": 3, "четыре": 4, "пять": 5}
 

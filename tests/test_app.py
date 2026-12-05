@@ -272,7 +272,33 @@ class TestOneWindow(unittest.TestCase):
                 server.shutdown()
         self.assertEqual([r["vin"] for r in d["rows"]], [vins[0]])
         self.assertEqual((d["cfclean_total"], d["cfx_total"]), (1, 3))
-        for part in ("🛡 Carfax без ДТП", "cfclean:onlyCfClean?'1':''", "onlyCfClean=false;refresh()}"):
+        for part in ("🛡 Carfax без ДТП", "cfclean:onlyCfClean?'1':''", "onlyCfClean=false;onlyTitled=false;"):
+            self.assertIn(part, app.PAGE)
+
+    def test_only_titled_button(self) -> None:
+        """05.12: «📄 Только с титулом» — убирает машины с «Title absent» (и Title delay / No title) в замечаниях аукциона."""
+        from lot_analyzer.bid import title_absent
+        self.assertTrue(title_absent("Altered suspension, Title absent"))
+        self.assertTrue(title_absent("TITLE DELAY"))
+        self.assertFalse(title_absent("No title issues"))
+        self.assertFalse(title_absent("Title branded - not actual miles"))
+        self.assertFalse(title_absent(""))
+        every = app.search_rows(app.find_pages([self.tmp], 168), app.PageCache(), load_costs(COSTS), "", archive=True)
+        cars = [dict(r) for r in every if len(str(r.get("vin", ""))) == 17][:3]
+        cars[0]["auction_notes"] = "Altered suspension, Title absent"
+        cars[1]["defects"] = "title delay"
+        with mock.patch.object(app, "search_rows", return_value=cars):
+            server = ThreadingHTTPServer(("127.0.0.1", 0), app.make_handler([self.tmp], COSTS, app.PageCache()))
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            base = f"http://127.0.0.1:{server.server_address[1]}"
+            try:
+                d = json.loads(urllib.request.urlopen(base + "/api/rows?passed=1&hours=168").read())
+                got = json.loads(urllib.request.urlopen(base + "/api/rows?passed=1&hours=168&titled=1").read())
+            finally:
+                server.shutdown()
+        self.assertEqual((d["notitle_total"], len(d["rows"])), (2, 3))
+        self.assertEqual([r["vin"] for r in got["rows"]], [cars[2]["vin"]])
+        for part in ("📄 Только с титулом", "titled:onlyTitled?'1':''", "localStorage.getItem('la-titled')"):
             self.assertIn(part, app.PAGE)
 
 
