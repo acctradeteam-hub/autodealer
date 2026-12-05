@@ -3679,7 +3679,28 @@ class KeyAndCameraTest(unittest.TestCase):
             self.assertIn("Нужен ключ", vin_features.key_note(camry))
             self.assertIn("по VIN", vin_features.key_note(camry))
             self.assertEqual(vin_features.key_note(dict(camry, location="Murrieta, CA")), "")        # только Oceanside
-            self.assertEqual(vin_features.key_note(accord), "")                                       # неизвестно — без пометки
+            self.assertIn("🔑? Кнопка или ключ — не знаю", vin_features.key_note(accord))            # неизвестно — так и пишем
+            self.assertEqual(vin_features.key_note(dict(accord, year="2007")), "")                    # старая — без пометки
+            # 05.12, A/15 Oceanside: 2014 Mazda6 Grand Touring — NHTSA молчит, а кнопка есть (справочник моделей)
+            mazda6 = {"vin": "JM1GJ1W61E1000001", "year": "2014", "make": "Mazda", "model": "Mazda6", "trim": "I Grand Touring",
+                      "location": "Oceanside, CA"}
+            self.assertIn("Нужен ключ", vin_features.key_note(mazda6))
+            self.assertIn("Mazda6 с 2014", vin_features.key_note(mazda6))
+            self.assertEqual(vin_features.start_type(dict(mazda6, year="2013"))[0], "")               # до 2014 — не знаем
+            prius = {"vin": "X", "year": "2012", "make": "Toyota", "model": "Prius", "trim": "Four", "location": "Oceanside, CA"}
+            self.assertIn("кнопка POWER", vin_features.key_note(prius))
+            self.assertIn("гибрид", vin_features.key_note(dict(prius, model="Avalon Hybrid", trim="XLE Touring", year="2013")))
+            self.assertIn("гибрид", vin_features.key_note(dict(prius, make="Lexus", model="CT 200h", trim="Base")))
+            # похожие машины: та же модель и комплектация соседнего года (решает ближайший), та же модель ±1 год — единогласно
+            crv = {"vin": "X1", "year": "2014", "make": "Honda", "model": "CR-V", "trim": "EX", "location": "Oceanside, CA"}
+            vin_features.learn(crv, ["Ключ в замке"])
+            vin_features.learn(dict(crv, vin="X2", year="2015"), ["Кнопка Start/Stop"])
+            self.assertEqual(vin_features.start_type(dict(crv, vin="X3", year="2013")), ("key", "по осмотру такой же машины соседнего года"))
+            self.assertEqual(vin_features.start_type(dict(crv, vin="X4", year="2016"))[0], "push")
+            self.assertEqual(vin_features.start_type(dict(crv, vin="X5", year="2016", trim="EX-L"))[0], "push")   # 2015 EX — кнопка
+            self.assertEqual(vin_features.start_type(dict(crv, vin="X6", year="2014", trim="LX"))[0], "")     # 2014 ключ, 2015 кнопка — спорно
+            self.assertIn("🔑? кнопка или ключ", app.PAGE)
+            self.assertIn("unk", inspection._key_html(accord))
             # на осмотре: у этой Accord — кнопка; такая же Accord (другой VIN) на Oceanside — тоже «нужен ключ»
             vin_features.learn(accord, ["Кнопка Start/Stop"])
             twin = dict(accord, vin="1HGCR2F38DA000003")

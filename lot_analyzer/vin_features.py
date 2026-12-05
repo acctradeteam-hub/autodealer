@@ -5,7 +5,13 @@
 1. Отметка на осмотре в приложении на телефоне: «Кнопка Start/Stop» / «Ключ в замке» — для этой машины, и запоминается
    для такой же машины (год, марка, модель, комплектация): следующие такие на Oceanside получат пометку сами.
 2. Бесплатный расшифровщик VIN NHTSA (vPIC, vpic.nhtsa.dot.gov): поле «Keyless Ignition: Standard». Он знает не все
-   машины: пусто — значит «неизвестно», а не «нет».
+   машины: пусто — значит «неизвестно», а не «нет» (2014 Mazda6 Grand Touring — пусто, а кнопка есть).
+3. Отметки на осмотре похожих машин (05.12): та же модель и комплектация ±2 года (решает ближайший год), или та же модель
+   ±1 год, если все отметки одинаковые.
+4. Справочник программы — модели, где кнопка стоит всегда (START_RULES): гибриды Toyota / Lexus (кнопка POWER), Prius,
+   Mazda6 с 2014 и т.д.
+Ничего не знаем, а машина 2010 года и новее — пишем «🔑? не знаю, кнопка или ключ»: раньше молчали, и это выглядело
+как «ключ в замке».
 Камера заднего вида: отметка на осмотре («Камера есть» / «Камера нет»); подсказка — по VIN (vPIC) или по году
 (с мая 2018 камера обязательна на всех новых машинах в США).
 VIN уходят в NHTSA (это номера машин с торгов, не ваши данные); ответы хранятся в data/vin_features.json.
@@ -30,6 +36,17 @@ VPIC_URL = "https://vpic.nhtsa.dot.gov/api/vehicles/DecodeVINValuesBatch/"
 KEY_PLACES = ("Oceanside",)                         # где CarMax забирает ключи у машин с кнопкой Start/Stop
 BATCH = 50                                          # VIN за один запрос (предел vPIC)
 PUSH_TAG, KEY_TAG = "Кнопка Start/Stop", "Ключ в замке"
+UNKNOWN_FROM_YEAR = 2010                            # с этого года кнопка Start/Stop встречается часто — «не знаю» пишем
+# Кнопка Start/Stop стоит у модели всегда: (марка, модель — regex по «модель комплектация», годы от–до, почему).
+START_RULES = (
+    (("toyota", "lexus"), r"hybrid|prius|\b(?:ct|es|gs|hs|is|ls|nx|rx|ux)\s?\d{3}h\b", 2004, 9999, "гибрид Toyota / Lexus — кнопка POWER"),
+    (("mazda",), r"^mazda\s?6\b", 2014, 9999, "Mazda6 с 2014 — кнопка у всех комплектаций"),
+    (("lexus",), r"^is\b", 2006, 9999, "Lexus IS с 2006 — кнопка"),
+    (("lexus",), r"^rx\b", 2010, 9999, "Lexus RX с 2010 — кнопка"),
+    (("lexus",), r"^es\b", 2013, 9999, "Lexus ES с 2013 — кнопка"),
+    (("toyota",), r"^avalon\b", 2013, 9999, "Toyota Avalon с 2013 — кнопка"),
+    (("honda",), r"^accord\b(?!\s*crosstour)", 2018, 9999, "Honda Accord с 2018 — кнопка у всех комплектаций"),
+)
 CAMERA_YES, CAMERA_NO = "Камера есть", "Камера нет"
 _lock = threading.Lock()
 _mem: dict[str, tuple[float, dict]] = {}
@@ -143,8 +160,53 @@ def learn(row: dict, tags: list[str]) -> None:
         _write(START_PATH, data)
 
 
+def _year(row: dict) -> int:
+    try:
+        return int(str(row.get("year") or "0")[:4])
+    except ValueError:
+        return 0
+
+
+def _similar(row: dict) -> tuple[str, str]:
+    """Отметки на осмотре похожих машин: та же модель и комплектация ±2 года — решает ближайший год (ничья — кнопка:
+    лишний раз попросить ключ дешевле, чем приехать и не завести); та же модель ±1 год — только если все отметки одинаковые."""
+    year, key = _year(row), model_key(row)
+    if not year or len(key) < 6:
+        return "", ""
+    rest = key[5:] if key[:4].isdigit() else key                     # «mazda mazda6 i grand touring»
+    words = rest.split()
+    family = " ".join(words[:2])                                      # марка + первое слово модели: «mazda mazda6»
+    same_trim: dict[int, list[str]] = {}
+    same_model: list[tuple[str, str]] = []
+    for k, votes in _read(START_PATH).items():
+        if not (k[:4].isdigit() and isinstance(votes, dict) and votes):
+            continue
+        dy = abs(int(k[:4]) - year)
+        if k[5:] == rest and 0 < dy <= 2:
+            same_trim.setdefault(dy, []).extend(votes.values())
+        if dy <= 1 and k != key and k[5:].split()[:2] == family.split() and ("hybrid" in k) == ("hybrid" in key):
+            same_model += [(v, k) for v in votes.values()]
+    if same_trim:
+        votes = same_trim[min(same_trim)]
+        return ("push" if votes.count("push") * 2 >= len(votes) else "key"), "по осмотру такой же машины соседнего года"
+    kinds = {v for v, _ in same_model}
+    if len(kinds) == 1:
+        return kinds.pop(), "по осмотру похожей машины (" + ", ".join(sorted({k for _, k in same_model}))[:80] + ")"
+    return "", ""
+
+
+def _rule(row: dict) -> tuple[str, str]:
+    make, year = str(row.get("make") or "").strip().lower(), _year(row)
+    text = f"{row.get('model', '')} {row.get('trim', '')}".strip().lower()
+    for makes, rx, y1, y2, why in START_RULES:
+        if make in makes and y1 <= year <= y2 and re.search(rx, text):
+            return "push", f"справочник программы: {why}"
+    return "", ""
+
+
 def start_type(row: dict) -> tuple[str, str]:
-    """Запуск: ("push" | "key" | "", откуда знаем)."""
+    """Запуск: ("push" | "key" | "", откуда знаем). Порядок: отметка на осмотре этой машины → такой же машины → NHTSA
+    по VIN → похожих машин → справочник моделей."""
     mark = row.get("phone_start", "")
     if mark:
         return ("push" if mark == "кнопка" else "key"), "отмечено на осмотре"
@@ -154,7 +216,10 @@ def start_type(row: dict) -> tuple[str, str]:
         return ("push" if push * 2 >= len(votes) else "key"), "по осмотру такой же машины"
     if (_read(CACHE_PATH).get(str(row.get("vin") or "").upper()) or {}).get("keyless", "").lower() == "standard":
         return "push", "по VIN (NHTSA)"
-    return "", ""
+    kind, why = _similar(row)
+    if kind:
+        return kind, why
+    return _rule(row)
 
 
 def at_key_place(row: dict) -> bool:
@@ -163,11 +228,16 @@ def at_key_place(row: dict) -> bool:
 
 
 def key_note(row: dict) -> str:
-    """«🔑 Нужен ключ …» — только для Oceanside и только у машин с кнопкой Start/Stop."""
+    """«🔑 Нужен ключ …» — только для Oceanside и только у машин с кнопкой Start/Stop. Не знаем, а машина 2010+ —
+    «🔑? …»: проверить на месте (раньше молчали — выглядело как «ключ в замке»)."""
     if not at_key_place(row):
         return ""
     kind, source = start_type(row)
-    return f"🔑 Нужен ключ: кнопка Start/Stop — попросите ключ у CarMax ({source})" if kind == "push" else ""
+    if kind == "push":
+        return f"🔑 Нужен ключ: кнопка Start/Stop — попросите ключ у CarMax ({source})"
+    if not kind and _year(row) >= UNKNOWN_FROM_YEAR:
+        return "🔑? Кнопка или ключ — не знаю: если кнопка Start/Stop — попросите ключ у CarMax; отметьте на осмотре"
+    return ""
 
 
 def camera(row: dict) -> str:
