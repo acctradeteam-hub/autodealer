@@ -37,7 +37,7 @@ COMMANDS = {"auto-run", "kbbweek-run", "photos-start", "notes-bg", "carfax-order
 OPEN_BG_PREFIXES = ("https://www.kbb.com/", "https://www.carmaxauctions.com/")
 # POST, которые окно на телефоне может делать: правки машин и ставок. Настройки и адреса расширения — только на Mac.
 REMOTE_POST = {"/api/bid", "/api/bids_ceiling", "/api/inspect", "/api/kbb", "/api/links", "/api/owners_scope", "/api/reject",
-               "/api/voice_push", "/api/window_note", "/api/remote_cmd", "/api/login", "/api/scan", "/api/purchases"}
+               "/api/voice_push", "/api/window_note", "/api/remote_cmd", "/api/login", "/api/scan", "/api/purchases", "/api/bid_market"}
 
 _lock = threading.Lock()
 _queue: list[dict] = []

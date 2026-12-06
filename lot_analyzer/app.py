@@ -32,7 +32,7 @@ from urllib.parse import parse_qs, quote, urlparse
 from .bid import DEFAULT_COSTS_PATH, apply_to_rows, is_electric, is_hybrid, load_costs, title_absent, transport_cost
 from .normalize import parse_money
 from .inspection import render_html
-from . import agent_auto, cargurus, csvcache, fb_market, flip, followup, liquidity, notes_bg, resale, vin_features
+from . import agent_auto, bid_market, cargurus, csvcache, deals, fb_market, flip, followup, liquidity, notes_bg, resale, vin_features
 from . import analytics, carfax, inbox, inspection, kbb_learning, kbb_page, photo_wait, voice, review, schedule, kbb_site, manheim_csv, notes, popular, remote, results
 from . import purchases, scan
 from .pages import read_page
@@ -50,7 +50,7 @@ GROUPS = ("popular", "ev", "truck", "other")
 # Версия закладки (как LA_VERSION в tools/bookmarklet/save_auction_page.js): файлы старой закладки окно помечает.
 BOOKMARKLET_VERSION = "2026-10-07.1"
 EXTENSION_VERSION = "2.34"
-PROGRAM_VERSION = "2026-12-01.15"       # видно в окне; новая версия при запуске закрывает запущенную старую            # tools/kbb_extension/manifest.json — окно просит обновить старое
+PROGRAM_VERSION = "2026-12-01.16"       # видно в окне; новая версия при запуске закрывает запущенную старую            # tools/kbb_extension/manifest.json — окно просит обновить старое
 LOGGER_STATUS: dict = {}              # запись торгов (расширение 2.20+): шаг, счётчики, файл итогов
 LOGGER_FILE = re.compile(r"^auction_all_\d{4}-\d\d-\d\d_\d{4}\.csv$")
 KBB_WEEK_PATH = DATA_DIR / "kbb_week.json"        # «KBB на неделю»: у каких машин KBB уже спрашивали и сколько раз
@@ -2408,6 +2408,15 @@ def make_handler(folders: list[Path], costs_path: Path, cache: PageCache):
                         "Content-Disposition": f"inline; filename*=UTF-8''{quote(name)}"})
                 else:
                     self._send(b"not found", "text/plain; charset=utf-8", status=404)
+            elif url.path == "/bids_market":           # «📊 Рынок по ставкам»: FB / CarGurus по машинам с вашей ставкой — bid_market.py
+                costs_now = load_costs(costs_path)
+                rows_ = search_rows(find_pages(folders, 168), cache, costs_now, "")
+                try:
+                    my_deals = deals.load()
+                except Exception:                          # журнала сделок нет или он испорчен — без него
+                    my_deals = []
+                self._send(bid_market.page(rows_, costs_now, bid_market.load(), agent_auto.summary(), my_deals).encode("utf-8"),
+                           "text/html; charset=utf-8")
             elif url.path == "/purchases":             # «🧾 Мои покупки»: купленные машины и Carfax в PDF для клиентов
                 purchases.sync(results.load_history())
                 archive = next((f for f in folders if f.name == ARCHIVE_NAME), None)
@@ -2454,7 +2463,14 @@ def make_handler(folders: list[Path], costs_path: Path, cache: PageCache):
                 s = url.path[-2:]
                 costs_now = load_costs(costs_path)
                 mod = cargurus if s == "cg" else fb_market
-                job = agent_auto.page_task(s, lambda: mod.task(search_rows(find_pages(folders, 168), cache, costs_now, ""), costs_now))
+                def page_build():                          # сначала машины с вашей ставкой (bid_market), потом общее
+                    rows_ = search_rows(find_pages(folders, 168), cache, costs_now, "")
+                    got_ = bid_market.next_task(rows_, s, costs_now, lambda vins: mod.task(rows_, costs_now, vins=vins))
+                    if got_:
+                        bid_market.mark(got_[1], s)
+                        return got_[0]
+                    return mod.task(rows_, costs_now)
+                job = agent_auto.page_task(s, page_build)
                 if job.get("text"):
                     mod.mark_asked(job.get("ids") or {})    # номера G1… / C1… — чтобы понять ответ
                     _SLOW_CACHE.pop("cargurus" if s == "cg" else "fb_market", None)
@@ -2571,6 +2587,31 @@ def make_handler(folders: list[Path], costs_path: Path, cache: PageCache):
                     data = {}
                 answer = scan_car(data if isinstance(data, dict) else {}, folders, cache, load_costs(costs_path))
                 self._send(json.dumps(answer, ensure_ascii=False).encode("utf-8"))
+                return
+            if urlparse(self.path).path == "/api/bid_market":     # «📊 Рынок по ставкам»: авто вкл / выкл, «🔄 Проверить сейчас»
+                length = int(self.headers.get("Content-Length") or 0)
+                try:
+                    data = json.loads(self.rfile.read(min(length, 65536)) or b"{}")
+                except ValueError:
+                    data = {}
+                out = {"ok": True}
+                if "auto" in data:
+                    st_ = bid_market.set_auto(bool(data.get("auto")))
+                    out["note"] = "проверять рынок по ставкам сами — " + ("включено" if st_["auto"] else "выключено")
+                if data.get("now"):
+                    costs_now = load_costs(costs_path)
+                    rows_ = search_rows(find_pages(folders, 168), cache, costs_now, "")
+                    vins = [r["vin"].upper() for r in bid_market.bid_rows(rows_)][:bid_market.PER_TASK]
+                    notes_ = []
+                    for s_, m_, name in (("fb", fb_market, "Facebook"), ("cg", cargurus, "CarGurus")):
+                        if not vins:
+                            break
+                        res = agent_auto.queue(s_, m_.task(rows_, costs_now, vins=vins), "bids", vins)
+                        if res.get("ok"):
+                            bid_market.mark(vins, s_)            # номера C1… — когда расширение возьмёт задание (agent_next)
+                        notes_.append(f"{name}: " + (f"задание по {len(vins)} машинам — в очереди" if res.get("ok") else res.get("note", "не вышло")))
+                    out["note"] = " · ".join(notes_) if vins else "машин со ставкой и торгами впереди нет"
+                self._send(json.dumps(out, ensure_ascii=False).encode("utf-8"))
                 return
             if urlparse(self.path).path == "/api/purchases":      # «🧾 Мои покупки»: добавить / убрать / заметка
                 length = int(self.headers.get("Content-Length") or 0)
@@ -2922,11 +2963,19 @@ def make_handler(folders: list[Path], costs_path: Path, cache: PageCache):
                     else:
                         out = {"ok": True, **agent_auto.set_auto(s, bool(data.get("on")), data.get("hour"))}
                 elif path_ == "/api/agent_next":               # расширение (раз в минуту): есть задание для Muse? (Facebook, CarGurus)
-                    got = agent_auto.next_muse({"fb": lambda: build(mod=fb_market), "cg": lambda: build(mod=cargurus)})
+                    def bids_for(m, src):                    # «📊 Рынок по ставкам»: машины с вашей ставкой — bid_market.py
+                        def f():
+                            rows_ = search_rows(find_pages(folders, 168), cache, costs_now, "")
+                            return bid_market.next_task(rows_, src, costs_now, lambda vins: m.task(rows_, costs_now, vins=vins))
+                        return f
+                    got = agent_auto.next_muse({"fb": lambda: build(mod=fb_market), "cg": lambda: build(mod=cargurus)},
+                                               bids={"fb": bids_for(fb_market, "fb"), "cg": bids_for(cargurus, "cg")})
                     out = {}
                     if got:
                         s, job = got
                         (cargurus if s == "cg" else fb_market).mark_asked(job.get("ids") or {})
+                        if job.get("kind") == "bids":
+                            bid_market.mark(job.get("vins") or [], s)
                         url_ = str(fb_market.config(costs_now).get("agent_url") or "https://muse.ai/")
                         out = {"id": job["id"], "text": job["text"], "kind": job["kind"], "url": url_, "src": s}
                 elif path_ == "/api/agent_report":             # расширение: отправлено / ответ / не вышло
@@ -2944,6 +2993,8 @@ def make_handler(folders: list[Path], costs_path: Path, cache: PageCache):
                         job = agent_auto.report(s, job_id, "error", str(data.get("note") or "не вышло"))
                         if job:
                             mod.unmark_asked(job.get("ids") or {})   # не дошло — эти группы можно спросить снова
+                            if job.get("kind") == "bids":
+                                bid_market.unmark(job.get("vins") or [], s)
                         out = {"ok": False, "close": False}
                     elif state != "done":
                         agent_auto.report(s, job_id, "sent", str(data.get("note") or ""))
@@ -3668,7 +3719,7 @@ if(!(gt[tab]>0)){const any=TABS.find(([g])=>gt[g]>0);if(any)tab=any[0]}
 $('tabs').innerHTML=TABS.map(([g,t])=>`<button type="button" class="tab${g===tab?' on':''}" onclick="setTab('${g}')">${t} <span class="cnt">${gt[g]||0}</span></button>`).join('')+
  (d.kbb_learning&&d.kbb_learning.n?`<div class="muted" style="margin:4px 0" title="Каждая машина, у которой была прикидка, а потом пришёл настоящий KBB, — урок для прикидки">Обучение KBB: уточнено ${d.kbb_learning.n} машин; прикидка ошибалась в среднем на ${d.kbb_learning.abs}% и была ${d.kbb_learning.bias>0?'выше':'ниже'} настоящего KBB на ${Math.abs(d.kbb_learning.bias)}%${d.kbb_learning.factor?` → прикидки теперь × ${d.kbb_learning.factor}`:' (поправка — от 5 уточнённых машин)'}</div>`:'')+
 
- winLevelBanner(d)+notTakeBanner(d)+takeBanner(d)+`<div class="sortbar" style="margin:6px 0"><button type="button" class="tab${onlyNoPhoto?' on':''}" onclick="setNoPhoto(${!onlyNoPhoto})" title="Только машины без фотографий (NO PICTURES / Check back for images): конкурентов меньше — смотреть самому на месте. Ещё раз — все машины">📷 Без фото <span class="cnt">${d.nophoto_total||0}</span></button> <button type="button" class="tab${onlyCfClean?' on':''}" onclick="setCfClean(${!onlyCfClean})" title="Только машины, у которых Carfax уже есть и в нём нет ДТП и повреждений (No accidents or damage reported), рамы, полной гибели и проблем с титулом. Carfax есть у ${d.cfx_total||0} машин этого списка — у остальных история ещё не проверена. Ещё раз — все машины">🛡 Carfax без ДТП <span class="cnt">${d.cfclean_total||0}</span></button> <button type="button" class="tab${onlyTitled?' on':''}" onclick="setTitled(${!onlyTitled})" title="Убрать из списка машины без титула на руках (Title absent / Title delay / No title в замечаниях аукциона): ${d.notitle_total||0} в этом списке${onlyTitled?' — скрыты':''}. Кнопка запоминается. Ещё раз — показать и их">📄 Только с титулом <span class="cnt">${onlyTitled?'скрыто ':'без титула '}${d.notitle_total||0}</span></button> <button type="button" class="tab${onlyBids?' on':''}" onclick="setBids(${!onlyBids})" title="Только машины, на которые вы поставили ставку (MP в заметке или ставка в окне), сверху — самая большая прибыль при вашей ставке">💰 Мои ставки <span class="cnt">${d.bids_total||0}</span></button> <button type="button" class="tab${onlyNotTake?' on':''}${(d.nottake_bids||[]).length?' bad':''}" onclick="setNotTake(${!onlyNotTake})" title="Машины, на которых вы на осмотре нажали «Не беру» в приложении на телефоне. Сверху — где ваша ставка ещё стоит: снимите её на CarMax, чтобы машина не купилась случайно">📱 Не беру <span class="cnt">${d.nottake_total||0}</span>${(d.nottake_bids||[]).length?` · ⚠ со ставкой ${d.nottake_bids.length}`:''}</button> <button type="button" class="tab${onlyTake?' on':''}${(d.take_nobid||[]).length?' warn':''}" onclick="setTake(${!onlyTake})" title="Машины, на которых вы на осмотре нажали «Беру» в приложении на телефоне. Сверху — где ставки ещё нет: поставьте её до торгов">📱 Беру <span class="cnt">${d.take_total||0}</span>${(d.take_nobid||[]).length?` · ⚠ без ставки ${d.take_nobid.length}`:''}</button> <button type="button" class="tab${showRejected?' on':''}" onclick="setRejected(${!showRejected})" title="Машины, на которые вы нажали «🚫 Отбой» после просмотра лота: в общем списке их нет. Нажмите — покажу только их (там же «↩ вернуть»)">🚫 Отбой <span class="cnt">${d.rejected_total||0}</span></button> <button type="button" class="tab${onlyBuyable?' on':''}" onclick="setBuyable(${!onlyBuyable})" title="Только машины, где наш потолок не ниже средней цены покупки на аукционе: их реально купить. Если средняя выше потолка — такую машину почти всегда забирают дороже, осмотр на неё обычно впустую">✅ Реально купить <span class="cnt">${d.buyable_total||0}</span></button> <button type="button" class="tab${onlyArrived?' on':''}" onclick="setArrived(${!onlyArrived})" title="Машины, у которых при прошлом сохранении не было фото (Wait Pictures), а на свежей странице фото появились — за последние 7 дней. Пересмотрите их">🖼 Фото появились <span class="cnt">${d.arrived_total||0}</span></button> <button type="button" class="tab${showRemoved?' on':''}" onclick="setRemoved(${!showRemoved})" title="Машины, у которых вы сняли звёздочку на CarMax: в общем списке их нет, чтобы не мешали. Нажмите — покажу только их; ещё раз — обратно к общему списку">☆ Убранные из избранного <span class="cnt">${d.removed_total||0}</span></button> <button type="button" class="tab${onlyReturned?' on':''}" onclick="setReturned(${!onlyReturned})" title="Машины, которые уже продавались на аукционе (по вашей базе итогов) и снова выставлены: покупатель вернул или перепродаёт. Видно, когда, где и за сколько продана в прошлый раз">↩ Вернулись после продажи <span class="cnt">${d.returned_total||0}</span></button></div>`+
+ winLevelBanner(d)+notTakeBanner(d)+takeBanner(d)+`<div class="sortbar" style="margin:6px 0"><button type="button" class="tab${onlyNoPhoto?' on':''}" onclick="setNoPhoto(${!onlyNoPhoto})" title="Только машины без фотографий (NO PICTURES / Check back for images): конкурентов меньше — смотреть самому на месте. Ещё раз — все машины">📷 Без фото <span class="cnt">${d.nophoto_total||0}</span></button> <button type="button" class="tab${onlyCfClean?' on':''}" onclick="setCfClean(${!onlyCfClean})" title="Только машины, у которых Carfax уже есть и в нём нет ДТП и повреждений (No accidents or damage reported), рамы, полной гибели и проблем с титулом. Carfax есть у ${d.cfx_total||0} машин этого списка — у остальных история ещё не проверена. Ещё раз — все машины">🛡 Carfax без ДТП <span class="cnt">${d.cfclean_total||0}</span></button> <button type="button" class="tab${onlyTitled?' on':''}" onclick="setTitled(${!onlyTitled})" title="Убрать из списка машины без титула на руках (Title absent / Title delay / No title в замечаниях аукциона): ${d.notitle_total||0} в этом списке${onlyTitled?' — скрыты':''}. Кнопка запоминается. Ещё раз — показать и их">📄 Только с титулом <span class="cnt">${onlyTitled?'скрыто ':'без титула '}${d.notitle_total||0}</span></button> <button type="button" class="tab${onlyBids?' on':''}" onclick="setBids(${!onlyBids})" title="Только машины, на которые вы поставили ставку (MP в заметке или ставка в окне), сверху — самая большая прибыль при вашей ставке">💰 Мои ставки <span class="cnt">${d.bids_total||0}</span></button> <button type="button" class="tab" onclick="window.open('/bids_market','_blank')" title="По машинам с вашей ставкой: сколько таких продаётся рядом на Facebook и CarGurus, почём, сколько висят, где окажется ваша цена, сколько дней продавать. Задания Muse по ставкам — сами, через 15 минут после последней ставки">📊 Рынок по ставкам</button> <button type="button" class="tab${onlyNotTake?' on':''}${(d.nottake_bids||[]).length?' bad':''}" onclick="setNotTake(${!onlyNotTake})" title="Машины, на которых вы на осмотре нажали «Не беру» в приложении на телефоне. Сверху — где ваша ставка ещё стоит: снимите её на CarMax, чтобы машина не купилась случайно">📱 Не беру <span class="cnt">${d.nottake_total||0}</span>${(d.nottake_bids||[]).length?` · ⚠ со ставкой ${d.nottake_bids.length}`:''}</button> <button type="button" class="tab${onlyTake?' on':''}${(d.take_nobid||[]).length?' warn':''}" onclick="setTake(${!onlyTake})" title="Машины, на которых вы на осмотре нажали «Беру» в приложении на телефоне. Сверху — где ставки ещё нет: поставьте её до торгов">📱 Беру <span class="cnt">${d.take_total||0}</span>${(d.take_nobid||[]).length?` · ⚠ без ставки ${d.take_nobid.length}`:''}</button> <button type="button" class="tab${showRejected?' on':''}" onclick="setRejected(${!showRejected})" title="Машины, на которые вы нажали «🚫 Отбой» после просмотра лота: в общем списке их нет. Нажмите — покажу только их (там же «↩ вернуть»)">🚫 Отбой <span class="cnt">${d.rejected_total||0}</span></button> <button type="button" class="tab${onlyBuyable?' on':''}" onclick="setBuyable(${!onlyBuyable})" title="Только машины, где наш потолок не ниже средней цены покупки на аукционе: их реально купить. Если средняя выше потолка — такую машину почти всегда забирают дороже, осмотр на неё обычно впустую">✅ Реально купить <span class="cnt">${d.buyable_total||0}</span></button> <button type="button" class="tab${onlyArrived?' on':''}" onclick="setArrived(${!onlyArrived})" title="Машины, у которых при прошлом сохранении не было фото (Wait Pictures), а на свежей странице фото появились — за последние 7 дней. Пересмотрите их">🖼 Фото появились <span class="cnt">${d.arrived_total||0}</span></button> <button type="button" class="tab${showRemoved?' on':''}" onclick="setRemoved(${!showRemoved})" title="Машины, у которых вы сняли звёздочку на CarMax: в общем списке их нет, чтобы не мешали. Нажмите — покажу только их; ещё раз — обратно к общему списку">☆ Убранные из избранного <span class="cnt">${d.removed_total||0}</span></button> <button type="button" class="tab${onlyReturned?' on':''}" onclick="setReturned(${!onlyReturned})" title="Машины, которые уже продавались на аукционе (по вашей базе итогов) и снова выставлены: покупатель вернул или перепродаёт. Видно, когда, где и за сколько продана в прошлый раз">↩ Вернулись после продажи <span class="cnt">${d.returned_total||0}</span></button></div>`+
  `<div class="sortbar" style="margin:6px 0"><span class="muted" title="Только машины CarMax с такими замечаниями аукциона">Major-дефекты (CarMax):</span> `+[['','выкл'],['engine','двигатель'],['trans','коробка'],['both','двигатель + коробка'],['any','любой из двух'],['none','без дефекта']].map(([v,t])=>`<button type="button" class="tab${defectBy===v?' on':''}" onclick="setDefect('${v}')">${t}</button>`).join('')+`</div>`+
  `<span class="sortbar"><span class="muted">Сортировка:</span> `+[['','по выгоде: сначала то, что можно брать'],['profit','прибыль ↓ (все вместе, и с прикидкой KBB)'],['carfax','⭐ Carfax: лучшая история'],['kbb','KBB ↑ (от дешёвых)'],['kbb_desc','KBB ↓'],['lane','лот: A1, A2, A3 …'],['market','средняя цена покупки ↑ (от дешёвых)'],['market_desc','средняя цена покупки ↓']].map(([v,t])=>`<button type="button" class="tab${sortBy===v?' on':''}" onclick="setSort('${v}')">${t}</button>`).join('')+`</span>`+
  `<div class="muted tabnote">${esc((TABS.find(([g])=>g===tab)||[])[2]||'')} · ${SORT_NOTE[sortBy]||'сверху самые выгодные'}${orderLock&&orderLock.key===listKey()?` · порядок закреплён до ${new Date(orderLock.at+ORDER_MIN*60e3).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'})} — пришедший KBB строки не двигает <button type="button" class="tab" onclick="resort()" title="Расставить машины заново по текущим цифрам">⇅ Пересортировать сейчас</button>`:''}</div>`;
@@ -3804,7 +3855,7 @@ function drawFb(d){AGENTS=d.agents||{};for(const s of ['fb','cg']){const e=$(s+'
    открывает страницу программы /agent/cg (задание + поле ответа). */
 function agentState(s,A){const viaClaude=s==='cg'&&A.via==='claude';const who=s==='fb'?'Muse':viaClaude?'Claude в Chrome':'Muse (CarGurus)';const j=A.job,l=A.last;
  const tm=t=>t?new Date(t*1000).toLocaleString('ru-RU',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'';
- if(j){const what=j.cars?`по ${j.cars} отмеченным машинам`:`групп: ${j.groups}`;
+ if(j){const what=j.kind==='bids'?`по вашим ставкам: машин ${j.cars}`:j.cars?`по ${j.cars} отмеченным машинам`:`групп: ${j.groups}`;
   if(viaClaude)return ` · 🤖 <b>задание для ${who} готово</b> (${what}) — запустите ярлык /cargurus в Claude в Chrome`;
   return ` · 🤖 <b>${who}: ${j.state==='queued'?'задание ждёт расширение (до минуты)':j.state==='taken'?'открываю muse.ai…':'отправлено, жду таблицу (обычно 5–20 мин)'}</b> (${what})`}
  if(l)return ` · ${l.state==='done'?'✅':'⚠'} ${who} ${tm(l.at)}: ${esc(l.note||'')}`;return ''}

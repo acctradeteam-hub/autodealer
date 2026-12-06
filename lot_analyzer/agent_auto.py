@@ -96,9 +96,11 @@ def owner(job_id: str) -> str:
     return next((s for s in SOURCES if job_id and (data[s].get("job") or {}).get("id") == job_id), "")
 
 
-def next_muse(builds: dict[str, Callable[[], dict]], now: float | None = None, local_now: time.struct_time | None = None) -> tuple[str, dict] | None:
+def next_muse(builds: dict[str, Callable[[], dict]], now: float | None = None, local_now: time.struct_time | None = None,
+              bids: dict[str, Callable[[], tuple[dict, list[str]] | None]] | None = None) -> tuple[str, dict] | None:
     """Расширение спрашивает раз в минуту: следующее задание для Muse — Facebook, потом CarGurus (если через Muse).
-    Muse делает одно задание за раз: пока любое идёт — новых не даём."""
+    Muse делает одно задание за раз: пока любое идёт — новых не даём. Порядок: кнопка в окне → машины со ставкой
+    (bids[s]() → (задание, VIN) или None — bid_market.next_task) → раз в день («Авто»)."""
     now = time.time() if now is None else now
     data = load()
     srcs = muse_sources(data)
@@ -107,7 +109,18 @@ def next_muse(builds: dict[str, Callable[[], dict]], now: float | None = None, l
     _save(data)
     if any(_busy(data[s].get("job"), now) for s in srcs):
         return None
-    for s in srcs:
+    for s in srcs:                                   # кнопка в окне
+        job = next_job(s, builds[s], now, local_now, allow_auto=False)
+        if job:
+            return s, job
+    for s in srcs:                                   # машины с вашей ставкой — рынок по ним
+        got = (bids or {}).get(s, lambda: None)()
+        if got and got[0].get("text"):
+            data = load()
+            data[s]["job"] = _job(got[0], "bids", got[1], now, "taken")
+            _save(data)
+            return s, data[s]["job"]
+    for s in srcs:                                   # раз в день
         job = next_job(s, builds[s], now, local_now)
         if job:
             return s, job
@@ -148,7 +161,8 @@ def queue(s: str, task: dict, kind: str = "button", vins: list[str] | None = Non
     return {"ok": True, "job": public(st["job"])}
 
 
-def next_job(s: str, build: Callable[[], dict], now: float | None = None, local_now: time.struct_time | None = None) -> dict | None:
+def next_job(s: str, build: Callable[[], dict], now: float | None = None, local_now: time.struct_time | None = None,
+             allow_auto: bool = True) -> dict | None:
     """Расширение спрашивает раз в минуту: задание из очереди (кнопка) или раз в день само («Авто»).
     build() — собрать общее задание (дорого: считает список машин) — зовём только когда пора. Выданное — «взято»."""
     now = time.time() if now is None else now
@@ -165,7 +179,7 @@ def next_job(s: str, build: Callable[[], dict], now: float | None = None, local_
         _save(data)
         return job
     today = time.strftime("%Y-%m-%d", local_now)
-    if st["auto"] and local_now.tm_hour >= int(st["hour"]) and st["last_auto_day"] != today:
+    if allow_auto and st["auto"] and local_now.tm_hour >= int(st["hour"]) and st["last_auto_day"] != today:
         st["last_auto_day"] = today                  # раз в день, даже если спрашивать нечего
         task = build()
         if task.get("text"):
