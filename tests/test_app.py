@@ -3227,6 +3227,8 @@ class RemoteAccessTest(unittest.TestCase):
         for part in ("async function macReachable(base)", "mode: \"no-cors\"", "window.onMacError", "Доступ с телефона: вкл", "Открыть всё равно"):
             self.assertIn(part, js)
         self.assertIn('id="scanstate"', (android / "assets" / "index.html").read_text(encoding="utf-8"))
+        self.assertNotIn('(c.vin || "").slice(-6)].join(" ").toLowerCase().includes(q)', js)              # поиск — по всему VIN
+        self.assertIn("🔎 Найти «", js)                                                                    # нет в списке — найти на Mac
         java = (android / "java" / "com" / "lotanalyzer" / "voice" / "MainActivity.java").read_text(encoding="utf-8")
         self.assertIn("public void onReceivedError(WebView view, WebResourceRequest req, WebResourceError err)", java)
         self.assertIn('send("onMacError", desc)', java)

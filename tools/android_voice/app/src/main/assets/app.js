@@ -142,14 +142,23 @@ function render() {
   if (place && !places.includes(place)) place = "";
   $("places").innerHTML = (places.length > 1 ? [["", "Все"]].concat(places.map(p => [p, p.replace(/^CarMax /, "")])) : [])
     .map(([p, t]) => `<button type="button" class="chip${p === place ? " on" : ""}" data-place="${esc(p)}">${esc(t)}</button>`).join("");
-  const q = $("q").value.trim().toLowerCase();
-  const shown = cars.filter(c => (!place || c.place === place) && (!q || [c.lot, c.car, (c.vin || "").slice(-6)].join(" ").toLowerCase().includes(q)));
+  const raw = $("q").value.trim(), q = raw.toLowerCase().replace(/\s+/g, " "), qn = q.replace(/[\s/\-]/g, "");
+  /* 07.12: VIN — целиком или любой его кусок (раньше — только последние 6 знаков: вставленный VIN не находился); лот — «A/15» или «a15». */
+  const shown = cars.filter(c => (!place || c.place === place) && (!q || [c.lot, c.car, c.vin].join(" ").toLowerCase().includes(q)
+    || (qn.length >= 2 && [String(c.lot || "").replace(/[\s/\-]/g, ""), String(c.vin || "")].join(" ").toLowerCase().includes(qn))));
   $("empty").hidden = cars.length > 0;
   stateLine();
   /* Полоса справа: короткие номера лотов в том же порядке, что и карточки. */
   $("lots").innerHTML = shown.map(c => { const n = notes[c.vin] || {};
     return `<button type="button" data-go="${esc(c.vin)}" class="${[hasNote(c.vin) ? "done" : "", (n.tags || []).includes("Беру") ? "take" : "", (n.tags || []).includes("Не беру") ? "no" : "", c.manual ? "man" : ""].join(" ").trim()}">${esc(shortLot(c.lot) || "—")}</button>`; }).join("");
   $("lots").hidden = !shown.length;
+  /* Нет в списке на осмотр, а похоже на VIN или лот — найти в программе на Mac (там все машины всех площадок). */
+  const vinLike = /^[a-hj-npr-z0-9]{6,17}$/i.test(qn) && /\d/.test(qn), lotLike = /^[a-z]{1,2}\d{1,4}$/i.test(qn);
+  if (q && !shown.length) {
+    $("list").innerHTML = `<p class="status">В списке на осмотр «${esc(raw)}» нет.</p>` + (vinLike || lotLike
+      ? `<button type="button" class="macbtn" onclick="openScan(${esc(JSON.stringify(raw.toUpperCase()))})">🔎 Найти «${esc(raw.toUpperCase())}» в программе на Mac</button>` : "");
+    return;
+  }
   $("list").innerHTML = shown.map(c => {
     const n = notes[c.vin] || {}, tags = n.tags || [], rating = Number(n.rating) || 0;
     return `<article class="car${hasNote(c.vin) ? " done" : ""}" data-vin="${esc(c.vin)}" id="car-${esc(c.vin)}">
