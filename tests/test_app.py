@@ -709,11 +709,11 @@ class AgentAutoTest(unittest.TestCase):
         self.assertIsNone(sm["job"])
         self.assertEqual((sm["last"]["state"], sm["last"]["note"]), ("done", "загружено 5"))
         self.assertIsNone(aa.report("fb", "чужой", "done", now=t0 + 902))                   # чужое задание — не трогаем
-        # взяли и пропали (вкладку закрыли, Mac уснул) — через 45 минут можно снова, в итоге — ошибка
+        # взяли и пропали (окно закрыли, Mac уснул) — через час можно снова, в итоге — ошибка
         aa.queue("fb", self.task(), now=t0 + 1000)
         aa.next_job("fb", dict, now=t0 + 1000)
-        self.assertTrue(aa.queue("fb", self.task(), now=t0 + 1000 + 46 * 60)["ok"])
-        self.assertEqual(aa.summary(now=t0 + 1000 + 46 * 60)["fb"]["last"]["state"], "error")
+        self.assertTrue(aa.queue("fb", self.task(), now=t0 + 1000 + 61 * 60)["ok"])
+        self.assertEqual(aa.summary(now=t0 + 1000 + 61 * 60)["fb"]["last"]["state"], "error")
 
     def test_auto_once_a_day(self) -> None:
         aa, calls = self.aa, []
@@ -858,6 +858,13 @@ class AgentAutoTest(unittest.TestCase):
         self.assertIn("muse-hello", page)                                         # только во вкладке задания
         auto = (ext / "muse_auto.js").read_text(encoding="utf-8")
         self.assertIn("'X-LA': '1'", auto)
+        # 07.12: Muse — в своём окне на заднем плане, вас не перебрасывает; показать окно — только когда вы не за компьютером
+        self.assertIn("chrome.windows.create({ url: url, focused: false", auto)
+        self.assertNotIn("chrome.tabs.create({ url: url, active: false }", auto)
+        self.assertIn("chrome.idle.queryState(60", auto)
+        self.assertIn("idle", manifest["permissions"])
+        self.assertNotIn("ask({ type: 'muse-show' })", page)
+        self.assertIn("ask({ type: 'muse-back', prev: shownFor.prev })", page)
         self.assertIn("muse\\.ai", auto)
 
 

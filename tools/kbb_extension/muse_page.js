@@ -48,6 +48,23 @@
     if (valueOf(el).indexOf('Reply ONLY') < 0) {
       try { document.execCommand('insertText', false, text); } catch (e) { /* не вышло */ }
     }
+    if (valueOf(el).indexOf('Reply ONLY') < 0) {            // редакторы на beforeinput (ProseMirror, Lexical, Slate) — в фоне тоже
+      try {
+        var sel = window.getSelection(); sel.selectAllChildren(el); sel.collapseToEnd();
+        el.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data: text, bubbles: true, cancelable: true }));
+      } catch (e) { /* не вышло */ }
+    }
+  }
+  /* Окно Muse — на передний план на несколько секунд, когда вы не за компьютером (ждём до 20 минут). */
+  async function front() {
+    for (var k = 0; k < 40; k++) {
+      var a = await ask({ type: 'muse-front' });
+      if (a && a.ok) { return a; }
+      if (!a || !a.wait) { return null; }
+      if (k === 0) { banner('жду, пока вы отойдёте от компьютера, — тогда на пару секунд покажу окно Muse и вставлю задание.'); }
+      await sleep(30000);
+    }
+    return (await ask({ type: 'muse-front', force: true })) || null;
   }
   /* Кнопка «Отправить» рядом с полем (по подписи); нет — Enter в поле. */
   function sendButton(el) {
@@ -137,13 +154,17 @@
     if (!el) { fail(job, 'не нашёл поле для сообщения на muse.ai — вкладка открыта; пришлите Claude эту страницу (сохранить страницу), поправим.', true); return; }
     put(el, job.text);
     await sleep(800);
-    if (valueOf(el).indexOf('Reply ONLY') < 0) {          // фоновая вкладка: редактор не принял текст — покажем её и повторим
-      ask({ type: 'muse-show' });
+    var shownFor = null;
+    if (valueOf(el).indexOf('Reply ONLY') < 0) {          // фоновое окно: редактор не принял текст — покажем окно Muse и повторим
+      shownFor = await front();
       await sleep(1500);
       el = findInput() || el;
       put(el, job.text);
       await sleep(800);
-      if (valueOf(el).indexOf('Reply ONLY') < 0) { fail(job, 'текст задания не вставился в поле Muse — вкладка открыта.', true); return; }
+      if (valueOf(el).indexOf('Reply ONLY') < 0) {
+        if (shownFor) { ask({ type: 'muse-back', prev: shownFor.prev }); }
+        fail(job, 'текст задания не вставился в поле Muse — окно Muse открыто.', true); return;
+      }
     }
     var b = sendButton(el);
     if (b) { b.click(); }
@@ -153,7 +174,8 @@
       b = sendButton(el);
       if (b) { b.click(); await sleep(3000); }
     }
-    if (valueOf(el).indexOf('Reply ONLY') >= 0) { fail(job, 'не получилось нажать «Отправить» в Muse — вкладка открыта.', true); return; }
+    if (shownFor) { ask({ type: 'muse-back', prev: shownFor.prev }); }       // задание вставлено — ваше окно обратно
+    if (valueOf(el).indexOf('Reply ONLY') >= 0) { fail(job, 'не получилось нажать «Отправить» в Muse — окно Muse открыто.', true); return; }
     ask({ type: 'muse-sent', id: job.id });
     watch(job);
   }

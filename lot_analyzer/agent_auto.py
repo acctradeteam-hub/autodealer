@@ -27,7 +27,7 @@ from .paths import DATA_DIR
 
 PATH = DATA_DIR / "agent_auto.json"
 SOURCES = ("fb", "cg")
-STALE_S = 45 * 60          # задание взято, а ответа нет 45 минут — считаем, что не вышло (вкладку закрыли, Mac уснул …)
+STALE_S = 60 * 60          # задание взято, а ответа нет час — считаем, что не вышло (окно закрыли, Mac уснул …); расширение ждёт 55 мин
 DEFAULT_HOUR = 19          # «Авто»: раз в день после 19:00
 VIAS = ("muse", "claude")  # кто делает задание CarGurus: Muse (через расширение) или Claude в Chrome (ярлык)
 
@@ -136,7 +136,7 @@ def _expire(st: dict, now: float) -> None:
     job = st.get("job")
     if job and job.get("state") in ("taken", "sent") and not _busy(job, now):
         st["last"] = {"at": now, "state": "error", "kind": job.get("kind", ""),
-                      "note": "ответа нет 45 минут (вкладку закрыли, Mac уснул или агент не закончил) — попробуйте ещё раз"}
+                      "note": "ответа нет час (окно Muse закрыли, Mac уснул или агент не закончил) — попробуйте ещё раз"}
         st["job"] = None
 
 
