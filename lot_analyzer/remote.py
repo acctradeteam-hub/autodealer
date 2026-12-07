@@ -43,7 +43,10 @@ _lock = threading.Lock()
 _queue: list[dict] = []
 _fails: list[float] = []
 EXT_STATUS: dict = {}                 # что расширение на Mac сообщило в последний раз (автосбор, запись торгов, KBB на неделю)
-STATE = {"ip": "", "bound": "", "error": "", "awake": ""}
+STATE = {"ip": "", "bound": "", "error": "", "awake": "", "seen": 0.0, "seen_from": ""}   # seen — последний запрос с телефона
+_checks: dict = {"at": 0.0, "list": []}
+FIREWALL = "/usr/libexec/ApplicationFirewall/socketfilterfw"
+TAILSCALE_CLI = ("tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale", "/opt/homebrew/bin/tailscale", "/usr/local/bin/tailscale")
 
 
 def load() -> dict:
@@ -199,12 +202,74 @@ def take_commands(status: dict | None = None) -> list[dict]:
     return out
 
 
+def _run(cmd: list[str], timeout: float = 5.0) -> str:
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout).stdout or ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def firewall_note(globalstate: str, blockall: str, listapps: str) -> str:
+    """Брандмауэр macOS пускает ли телефон к программе (Python). '' — не мешает или не знаем."""
+    if not re.search(r"enabled|state\s*=\s*[12]", globalstate, re.I):
+        return ""
+    where = "Системные настройки → Сеть → Брандмауэр → Параметры"
+    if re.search(r"block all[^\n]*(enabled|on\b)|set to block all", blockall, re.I):
+        return f"брандмауэр macOS не пускает никакие входящие подключения — телефон не достучится: {where} → снимите «Блокировать все входящие подключения»"
+    lines = listapps.splitlines()
+    py = [(ln, (lines[i + 1] if i + 1 < len(lines) else "")) for i, ln in enumerate(lines) if re.search(r"python", ln, re.I)]
+    if any(re.search(r"block", nxt, re.I) for _, nxt in py):
+        return f"брандмауэр macOS запрещает Python входящие подключения — телефон не достучится: {where} → Python → «Разрешать входящие подключения»"
+    if not py:
+        return (f"брандмауэр macOS включён, а разрешения для Python в нём нет — телефон, скорее всего, не достучится: {where} → «+» → "
+                "добавьте Python (или нажмите «Разрешить», когда macOS спросит про входящие подключения Python)")
+    return ""
+
+
+def checks(now: float | None = None) -> list[str]:
+    """Что на Mac может не пускать телефон (раз в 2 минуты): брандмауэр macOS, «Shields Up» в Tailscale,
+    слушает ли программа свой адрес Tailscale."""
+    now = time.time() if now is None else now
+    if now - _checks["at"] < 120:
+        return _checks["list"]
+    out: list[str] = []
+    if sys.platform == "darwin" and os.path.exists(FIREWALL):
+        note = firewall_note(_run([FIREWALL, "--getglobalstate"]), _run([FIREWALL, "--getblockall"]), _run([FIREWALL, "--listapps"]))
+        if note:
+            out.append(note)
+    for cli in TAILSCALE_CLI:
+        raw = _run([cli, "debug", "prefs"])
+        if raw.strip().startswith("{"):
+            try:
+                if json.loads(raw).get("ShieldsUp"):
+                    out.append("в Tailscale на Mac включено «не пускать входящие» (Shields Up) — меню Tailscale на Mac → Settings → "
+                               "включите «Allow incoming connections»")
+            except ValueError:
+                pass
+            break
+    if STATE["bound"]:
+        m = re.match(r"http://([\d.]+):(\d+)", STATE["bound"])
+        try:
+            socket.create_connection((m.group(1), int(m.group(2))), timeout=2).close()
+        except (OSError, AttributeError):
+            out.append(f"программа не отвечает на своём адресе {STATE['bound']} — перезапустите программу")
+    _checks.update(at=now, list=out)
+    return out
+
+
+def seen(client: str) -> None:
+    """Запрос с телефона дошёл до программы (окно на Mac: «последний запрос с телефона …»)."""
+    STATE["seen"], STATE["seen_from"] = time.time(), str(client or "")
+
+
 def status() -> dict:
     data = load()
     fresh = bool(EXT_STATUS.get("at") and time.time() - EXT_STATUS["at"] < 90)
     return {"enabled": bool(data.get("pin_hash") or data.get("open")), "pin": bool(data.get("pin_hash")),
             "phones": len([1 for v in (data.get("tokens") or {}).values() if v > time.time()]),
             "ip": STATE["ip"], "bound": STATE["bound"], "error": STATE["error"], "awake": STATE["awake"],
+            "seen": STATE["seen"], "seen_from": STATE["seen_from"],
+            "checks": checks() if (data.get("pin_hash") or data.get("open")) else [],
             "ext": {**EXT_STATUS, "fresh": fresh}, "queued": len(_queue)}
 
 

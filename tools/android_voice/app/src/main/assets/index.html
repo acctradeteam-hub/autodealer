@@ -22,6 +22,10 @@ body{font:16px/1.4 var(--f-body);padding-left:max(12px,env(safe-area-inset-left,
 h1{font:700 24px/1.1 var(--f-display);letter-spacing:.3px;margin:0;text-wrap:balance}
 .top{display:flex;flex-direction:column;gap:8px;max-width:720px;margin:0 auto}
 .status{color:var(--muted);font-size:14px}
+.titlebad{margin:6px 0;padding:6px 10px;border-radius:8px;background:#c0392b;color:#fff;font-weight:800;font-size:16px}
+.titlebad.withbid{font-size:18px;box-shadow:0 0 0 3px #ffd400}
+@media (prefers-reduced-motion:no-preference){.titlebad.withbid{animation:tbpulse 1.1s ease-in-out infinite}}
+@keyframes tbpulse{50%{background:#ff1a1a;box-shadow:0 0 0 6px #ffd400}}
 .scanstate{margin-top:6px;padding:8px 10px;border-radius:10px;background:var(--card);border:1px solid var(--line);color:var(--fg);line-height:1.35}
 .scanstate.bad{border-color:#c0392b}.scanstate button{margin-top:6px}
 .status b{color:var(--fg);font-weight:600}

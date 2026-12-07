@@ -339,7 +339,9 @@ def page(rows: list[dict], costs: dict, state: dict, agents: dict, deals: list |
         body.append(
             f"<tr><td><b>{e(str(r.get('lot_number', '')))}</b><div class='muted'>{e(str(r.get('location', '')))}</div><div class='muted'>{e(str(r.get('sale_date', '')))}</div></td>"
             f"<td><a href='{e(str(r.get('lot_url') or '#'))}' target='_blank' rel='noopener'>{e(' '.join(str(r.get(k, '')) for k in ('year', 'make', 'model', 'trim')))}</a>"
-            f"<div class='muted'>{e(vin)} · {int(_num(r.get('odometer_miles'))):,} mi</div></td>"
+            f"<div class='muted'>{e(vin)} · {int(_num(r.get('odometer_miles'))):,} mi</div>"
+            + (f"<div class='titlebad'>⛔ {'TITLE ABSENT — нет титула' if r.get('title_trouble') == 'нет титула' else 'БРЕНДИРОВАННЫЙ ТИТУЛ'}</div>"
+               if r.get("title_trouble") else "") + "</td>"
             f"<td>{money(a['bid'])}<div class='muted'>продажа по расчёту {money(a['price'])}</div></td><td>{prof}</td>"
             f"{side_cell(a['fb'], 'Facebook')}{side_cell(a['cg'], 'CarGurus')}"
             f"<td><span class='pill {lvl}'>{e(a['level'])}</span>" + (f"<div>≈ {a['days_est']} дн. продавать</div>" if a.get("days_est") else "")
@@ -362,7 +364,7 @@ body{{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,-ap
 th{{font-size:12px;color:var(--muted)}}ul{{margin:4px 0 0 16px;padding:0}}.pill{{display:inline-block;padding:2px 8px;border-radius:10px;font-weight:600}}
 .ok{{background:var(--okbg);color:var(--ok)}}.bad{{background:var(--badbg);color:var(--bad)}}.mid{{background:var(--midbg);color:var(--mid)}}
 button{{font:inherit;padding:6px 12px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer}}a{{color:inherit}}
-.wrap{{overflow-x:auto}}</style></head><body><main>
+.wrap{{overflow-x:auto}}.titlebad{{display:inline-block;margin-top:4px;padding:4px 9px;border-radius:6px;background:#c0392b;color:#fff;font-weight:800;box-shadow:0 0 0 3px #ffd400}}</style></head><body><main>
 <h1>📊 Рынок по ставкам</h1>
 <p class="muted">Машины, на которые стоит ваша ставка: сколько таких продаётся рядом (Facebook Marketplace {SOURCES['fb'].defaults['radius_miles']} миль, CarGurus {SOURCES['cg'].defaults['radius_miles']} миль, год ±1, похожий пробег), почём и сколько висят,
 где окажется ваша цена продажи, прибыль при ставке — по расчёту и если продавать по рынку. Задания Muse по ставкам — сами: через {QUIET_MIN} минут после последней ставки,

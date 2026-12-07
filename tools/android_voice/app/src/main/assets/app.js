@@ -49,7 +49,8 @@ function macHelp(base, why) {
   return (why === "timeout" ? `<b>Mac не отвечает</b> (${esc(base)}).` : why === "refused" ? `<b>Программа на Mac не пускает телефон</b> (${esc(base)}).`
     : `<b>Программа на Mac не открылась</b> (${esc(why)}).`) +
     "<br>Проверьте: 1) на телефоне включён <b>Tailscale</b>; 2) на Mac запущена программа и в её окне <b>«📱 Доступ с телефона: вкл»</b>;" +
-    " 3) Mac не спит. Адрес Mac сменился — в окне на Mac «📱 Доступ с телефона» покажет новый: впишите его в ⚙ Настройки.";
+    " 3) Mac не спит. Всё включено, а не открывается — посмотрите в окне на Mac строку «📱 Доступ с телефона»: там ⚠ скажет, что на Mac" +
+    " не пускает телефон (брандмауэр macOS, «Allow incoming connections» в Tailscale), и видно, дошёл ли запрос. Адрес Mac сменился — впишите новый в ⚙ Настройки.";
 }
 let scanText = "";
 function goScan(text) { const base = macBase(); if (base) location.href = base + "/#scan" + (text ? "=" + encodeURIComponent(text) : ""); }
@@ -166,6 +167,7 @@ function render() {
         <div class="name">${esc(c.car)}<small>${c.miles ? Number(c.miles).toLocaleString("en-US") + " миль · " : ""}…${esc((c.vin || "").slice(-6))}${c.place ? " · " + esc(c.place.replace(/^CarMax /, "")) : ""}</small>
         ${c.no_pics ? '<span class="nopics">NO PICTURES</span>' : ""}</div></div>
       ${(c.major || []).map(k => `<div class="major">⚠ MAJOR ${esc(String(k).toUpperCase())} DEFECT</div>`).join("")}
+      ${c.title ? `<div class="titlebad${c.mp ? " withbid" : ""}">⛔ ${c.title === "нет титула" ? "TITLE ABSENT — нет титула" : "БРЕНДИРОВАННЫЙ ТИТУЛ"}${c.mp ? " · ВАША СТАВКА " + money(c.mp) + "!" : ""}</div>` : ""}
       ${c.key ? `<div class="keyneed">${esc(c.key)}</div>` : ""}
       ${c.carfax || (c.carfax_check || []).length ? `<div class="cfx"><b>Carfax:</b>${c.carfax ? `<div class="cfxsum">${esc(c.carfax)}</div>` : ""}${c.carfax_service ? `<div class="cfxsvc">🔧 ${esc(c.carfax_service)}</div>` : ""}${(c.carfax_check || []).length ? `<b>Смотреть:</b>${c.carfax_check.map(p => `<div>• ${esc(p)}</div>`).join("")}` : ""}${c.carfax_saved ? `<button type="button" class="cfxopen" data-cfx="${esc(c.vin)}">📄 Открыть Carfax (с Mac)</button>` : ""}</div>` : ""}
       ${c.manual ? '<div class="manual">✋ Добавлено вручную — смотреть внимательно</div>' : ""}

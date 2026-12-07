@@ -60,6 +60,7 @@ def car_of(row: dict) -> dict:
             "carfax_service": row.get("carfax_service", ""),                                                 # сервис (по-английски)
             "carfax_saved": bool(row.get("carfax_saved")),                                                   # отчёт — в программе на Mac
             "key": vin_features.key_note(row),       # Oceanside: кнопка Start/Stop — ключ у CarMax
+            "title": row.get("title_trouble", ""),   # 07.12: «нет титула» / «брендированный титул» — красным на телефоне
             "camera": vin_features.camera(row)}      # камера заднего вида: отметка с осмотра или подсказка
 
 

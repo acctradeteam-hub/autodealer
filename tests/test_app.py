@@ -333,6 +333,24 @@ class TestOneWindow(unittest.TestCase):
             finally:
                 server.shutdown()
         self.assertIn("▼ В самом конце — интересны меньше всего: без титула на руках (Title absent)", app.PAGE)
+        # 07.12: без титула — ярко в строке; со ставкой — мигает, баннер над списком, предупреждение при вводе ставки
+        cars[0].update(my_proxy_usd="5200", passed="")                     # торги впереди, ставка стоит
+        with mock.patch.object(app, "search_rows", return_value=cars):
+            server = ThreadingHTTPServer(("127.0.0.1", 0), app.make_handler([self.tmp], COSTS, app.PageCache()))
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                d = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{server.server_address[1]}/api/rows?passed=1&hours=168").read())
+            finally:
+                server.shutdown()
+        self.assertEqual([(b["vin"], b["bid"], b["why"]) for b in d["notitle_bids"]], [(cars[0]["vin"], "5200", "нет титула")])
+        for part in ("function titleBadge(x)", "TITLE ABSENT — нет титула на руках", "ВАША СТАВКА", "titleBidBanner(d)",
+                     "⛔ Ставка на машину без титула", 'class="titlebid"', "@keyframes tbpulse"):
+            self.assertIn(part, app.PAGE)
+        from lot_analyzer import inspection, voice
+        self.assertIn("TITLE ABSENT", inspection._title_html({"title_trouble": "нет титула", "my_proxy_usd": "5200"}))
+        self.assertEqual(voice.car_of(dict(cars[0]))["title"], "нет титула")
+        js = (ROOT / "tools" / "android_voice" / "app" / "src" / "main" / "assets" / "app.js").read_text(encoding="utf-8")
+        self.assertIn('class="titlebad${c.mp ? " withbid" : ""}"', js)
 
     def test_vin_box_above_the_list(self) -> None:
         """05.12: поиск по VIN прямо над списком (то же, что поле вверху); нашли — окно само к списку; клавиша / — туда."""
@@ -3078,7 +3096,7 @@ class KbbShareTest(unittest.TestCase):
         self.assertEqual(review.win_level(forecasts, history, today=dt.date(2027, 1, 30)), {})                  # старые торги — не показываем
 
     def test_window_shows_shares(self) -> None:
-        for want in ("function bidShare(x)", "function winLevelBanner(d)", "function drawKbbWeek(d)", "winLevelBanner(d)+notTakeBanner(d)", "${bidShare(x)}",
+        for want in ("function bidShare(x)", "function winLevelBanner(d)", "function drawKbbWeek(d)", "winLevelBanner(d)+titleBidBanner(d)+notTakeBanner(d)", "${bidShare(x)}",
                      "x.market_share?", 'id="kbbweek"', "kbbweek-run"):
             self.assertIn(want, app.PAGE)
 
