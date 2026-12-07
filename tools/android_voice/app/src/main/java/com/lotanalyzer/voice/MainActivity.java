@@ -7,6 +7,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.speech.RecognizerIntent;
 import android.webkit.JavascriptInterface;
+import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -28,6 +29,7 @@ public class MainActivity extends Activity {
     private static final int VOICE = 1;
     private WebView web;
     private String voiceVin = "";
+    private String macError = null;             // страница программы на Mac не загрузилась — сказать на главном экране
 
     @Override
     protected void onCreate(Bundle state) {
@@ -52,6 +54,30 @@ public class MainActivity extends Activity {
                     send("onScanError", "Не нашлось браузера, чтобы открыть " + u);
                 }
                 return true;
+            }
+
+            /** Программа на Mac не открылась (Tailscale выключен, Mac спит, доступ с телефона выключен) — назад
+             *  на главный экран приложения и понятное сообщение вместо системной «Веб-страница недоступна». */
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest req, WebResourceError err) {
+                if (!req.isForMainFrame() || "file".equals(req.getUrl().getScheme())) {
+                    return;
+                }
+                macError = String.valueOf(err.getDescription());
+                if (view.canGoBack()) {
+                    view.goBack();
+                } else {
+                    view.loadUrl("file:///android_asset/index.html");
+                }
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                if (macError != null && url != null && url.startsWith("file:")) {
+                    String desc = macError;
+                    macError = null;
+                    send("onMacError", desc);
+                }
             }
         });
         web.addJavascriptInterface(new Bridge(), "Native");

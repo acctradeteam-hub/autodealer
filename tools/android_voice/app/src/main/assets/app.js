@@ -36,14 +36,40 @@ function macBase() {
   $("cfg").open = true; $("macurl").focus(); $("cfgstate").textContent = "Впишите адрес программы на Mac.";
   return "";
 }
-function openScan(text) { const base = macBase(); if (base) location.href = base + "/#scan" + (text ? "=" + encodeURIComponent(text) : ""); }
+/* Mac на связи? (07.12) Раньше телефон сразу переходил на адрес Mac: Mac не отвечает — экран долго «ничего не делает»,
+   потом системная «Веб-страница недоступна». Теперь — проверка за 6 секунд и понятно, что включить. */
+function scanSay(html, bad) { const st = $("scanstate"); st.hidden = !html; st.className = "status scanstate" + (bad ? " bad" : ""); st.innerHTML = html || ""; }
+async function macReachable(base) {
+  const ctl = new AbortController(), t0 = Date.now(), timer = setTimeout(() => ctl.abort(), 6000);
+  try { await fetch(base + "/login?ping=" + t0, {mode: "no-cors", cache: "no-store", signal: ctl.signal}); return ""; }
+  catch (e) { return Date.now() - t0 >= 5500 ? "timeout" : "refused"; }
+  finally { clearTimeout(timer); }
+}
+function macHelp(base, why) {
+  return (why === "timeout" ? `<b>Mac не отвечает</b> (${esc(base)}).` : why === "refused" ? `<b>Программа на Mac не пускает телефон</b> (${esc(base)}).`
+    : `<b>Программа на Mac не открылась</b> (${esc(why)}).`) +
+    "<br>Проверьте: 1) на телефоне включён <b>Tailscale</b>; 2) на Mac запущена программа и в её окне <b>«📱 Доступ с телефона: вкл»</b>;" +
+    " 3) Mac не спит. Адрес Mac сменился — в окне на Mac «📱 Доступ с телефона» покажет новый: впишите его в ⚙ Настройки.";
+}
+let scanText = "";
+function goScan(text) { const base = macBase(); if (base) location.href = base + "/#scan" + (text ? "=" + encodeURIComponent(text) : ""); }
+async function openScan(text) {
+  const base = macBase(); if (!base) return;
+  scanText = text || "";
+  scanSay(`⏳ Открываю программу на Mac${text ? " — VIN " + esc(text) : ""}…`);
+  const why = await macReachable(base);
+  if (why) { scanSay(macHelp(base, why) + `<br><button type="button" onclick="goScan(scanText)">Открыть всё равно</button>`, true); return; }
+  goScan(text);
+}
 $("scanbtn").addEventListener("click", () => {
   if (!macBase()) return;
-  if (window.Native && window.Native.scan) window.Native.scan(); else openScan("");
+  if (window.Native && window.Native.scan) { scanSay("📷 Наведите камеру на штрихкод VIN…"); window.Native.scan(); } else openScan("");
 });
 $("typebtn").addEventListener("click", () => openScan(""));
-window.onScan = text => { if (text) openScan(text); };
-window.onScanError = msg => { if (msg) $("sync").textContent = msg; };
+window.onScan = text => { if (text) openScan(text); else scanSay(""); };
+window.onScanError = msg => { scanSay(msg ? "⚠ " + esc(msg) : "", !!msg); };
+/* Страница программы на Mac не загрузилась (MainActivity.onReceivedError) — вернулись сюда, пишем почему. */
+window.onMacError = desc => { scanSay(macHelp(macBase() || "Mac", desc || "ошибка сети"), true); };
 $("token").value = store.get("vn-token", "");
 $("savecfg").addEventListener("click", () => {
   store.set("vn-repo", $("repo").value.trim()); store.set("vn-token", $("token").value.trim()); store.set("vn-mac", $("macurl").value.trim());

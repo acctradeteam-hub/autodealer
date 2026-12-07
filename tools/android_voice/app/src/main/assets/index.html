@@ -22,6 +22,8 @@ body{font:16px/1.4 var(--f-body);padding-left:max(12px,env(safe-area-inset-left,
 h1{font:700 24px/1.1 var(--f-display);letter-spacing:.3px;margin:0;text-wrap:balance}
 .top{display:flex;flex-direction:column;gap:8px;max-width:720px;margin:0 auto}
 .status{color:var(--muted);font-size:14px}
+.scanstate{margin-top:6px;padding:8px 10px;border-radius:10px;background:var(--card);border:1px solid var(--line);color:var(--fg);line-height:1.35}
+.scanstate.bad{border-color:#c0392b}.scanstate button{margin-top:6px}
 .status b{color:var(--fg);font-weight:600}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 button,input,textarea{font:inherit;color:inherit}
@@ -92,6 +94,7 @@ details.cfg input,details.cfg button{width:100%;box-sizing:border-box;padding:8p
     <button type="button" id="scanbtn" class="scanbtn" title="Навести камеру на штрихкод VIN (стойка водительской двери): машина попадёт в список программы, KBB и Carfax запросятся сами">📷 Скан VIN</button>
     <button type="button" id="typebtn" class="typebtn" title="Ввести VIN (можно последние 6+ знаков) или номер лота с наклейки на стекле, например B54">⌨ VIN или лот</button>
   </div>
+  <div class="status scanstate" id="scanstate" hidden></div>
   <button type="button" id="macbtn" class="macbtn" title="Окно программы с Mac: все машины, KBB, ставки, сбор аукциона — через Tailscale">🖥 Программа на Mac</button>
   <div class="status" id="liststate">Загружаю список машин…</div>
   <div class="row">

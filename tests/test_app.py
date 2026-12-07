@@ -3221,6 +3221,15 @@ class RemoteAccessTest(unittest.TestCase):
         android = ROOT / "tools" / "android_voice" / "app" / "src" / "main"
         self.assertIn('id="macbtn"', (android / "assets" / "index.html").read_text(encoding="utf-8"))
         self.assertIn("public void open(String url)", (android / "java" / "com" / "lotanalyzer" / "voice" / "MainActivity.java").read_text(encoding="utf-8"))
+        # 07.12: «📷 Скан VIN» / «⌨ VIN или лот» — сначала проверка связи с Mac (6 с) и понятное «что включить»; страница Mac
+        # не загрузилась — назад в приложение с причиной, а не системная «Веб-страница недоступна»
+        js = (android / "assets" / "app.js").read_text(encoding="utf-8")
+        for part in ("async function macReachable(base)", "mode: \"no-cors\"", "window.onMacError", "Доступ с телефона: вкл", "Открыть всё равно"):
+            self.assertIn(part, js)
+        self.assertIn('id="scanstate"', (android / "assets" / "index.html").read_text(encoding="utf-8"))
+        java = (android / "java" / "com" / "lotanalyzer" / "voice" / "MainActivity.java").read_text(encoding="utf-8")
+        self.assertIn("public void onReceivedError(WebView view, WebResourceRequest req, WebResourceError err)", java)
+        self.assertIn('send("onMacError", desc)', java)
 
     def test_tacoma_popular(self) -> None:
         from lot_analyzer import popular
