@@ -7,7 +7,10 @@
   * Manheim — из CSV-выгрузки поиска (кнопка экспорта в результатах поиска Manheim): VIN, площадка, живые торги или OVE,
     продавец, ставка и Buy Now в OVE, MMR, оценка состояния. Выгрузку кладите в «Загрузки» (или «Загрузки/Lot Analyzer») —
     программа читает каждый новый файл один раз;
-  * продажи на Manheim — из той же истории итогов (CSV дорожки, PDF Post-Sale Results), если они есть.
+  * продажи на Manheim — из той же истории итогов (CSV дорожки, Post-Sale Results — PDF или страница, сохранённая
+    закладкой). В Post-Sale Results нет VIN — машина находится по году, марке и точному пробегу из выгрузки (08.12).
+«📋 Что проверить в Post-Sale Results» (postsale_todo): машины интересных продавцов и машины с CarMax, чьи торги на Manheim
+прошли, а цены продажи ещё нет, — по площадке, дню и марке (на сайте итоги показывают по одной марке), со ссылкой на день.
 Совпадения по VIN копятся в data/resale.json: выгрузки в «Загрузках» со временем пропадают, а картина остаётся.
 """
 
@@ -27,6 +30,10 @@ from . import manheim_csv
 from .paths import DATA_DIR
 
 PATH = DATA_DIR / "resale.json"
+# Продавцы на Manheim, за которыми следим (имя на Manheim ≠ имени на CarMax): My Car (MY CAR INC / CORP),
+# Givemethevin (Whitton Leasing), King House Auto (Quadrum), JSD Sales Never Pay Retail (Symbolic), Driveline, Rideguide (1 Auto Deal).
+WATCH_SELLERS = ("my car", "givemethevin", "king house", "jsd sales", "driveline", "rideguide")
+POSTSALE_URL = "https://postsales.manheim.com/postsales/MarketReportVehicles?auctionID={code}&saleDate={date}&country=USA&locale=en-US"
 FILE_DAYS = 60            # выгрузки Manheim не старше 60 дней
 KEEP_DAYS = 180           # совпадения хранятся полгода
 
@@ -178,16 +185,21 @@ def refresh(folders: list[Path], history: dict[str, dict], now: float | None = N
                 car["seen"].append(entry)
             car["manheim_car"] = rec["car"]
     # Покупка на CarMax (покупатель мог появиться позже) и продажа на Manheim из истории итогов.
-    by_vin = collections.defaultdict(list)
+    by_vin, by_ymm = collections.defaultdict(list), collections.defaultdict(list)
     for rec in history.values():
         if str(rec.get("auction", "")).lower().startswith("manheim") and rec.get("vin"):
             by_vin[rec["vin"].upper()].append(rec)
+        elif str(rec.get("auction", "")).lower().startswith("manheim") and rec.get("miles"):   # Post-Sale Results: без VIN
+            by_ymm[(str(rec.get("year", "")), str(rec.get("make", "")).upper(), re.sub(r"\D", "", str(rec["miles"])))].append(rec)
     for vin, car in list(data["cars"].items()):
         buy = buys.get(vin)
         if buy:
             car["carmax"] = buy
+        words = str(car.get("manheim_car") or "").split()
+        miles = {re.sub(r"\D", "", str(x.get("miles") or "")) for x in car.get("seen", [])} - {""}
+        extra = [r for m in miles for r in by_ymm.get((words[0] if words else "", words[1].upper() if len(words) > 1 else "", m), [])]
         sold = [{"date": r["date"][:10], "auction": r["auction"], "outcome": r.get("outcome", ""), "price": _num(r.get("price"))}
-                for r in sorted(by_vin.get(vin, []), key=lambda r: r["date"]) if car.get("carmax") and r["date"][:10] >= car["carmax"]["date"]]
+                for r in sorted(by_vin.get(vin, []) + extra, key=lambda r: r["date"]) if car.get("carmax") and r["date"][:10] >= car["carmax"]["date"]]
         if sold != car.get("sold"):
             car["sold"], changed = sold, True
         last = max([s.get("seen_day", "") for s in car["seen"]] + [s["date"] for s in car["sold"]] or [""])
@@ -197,6 +209,53 @@ def refresh(folders: list[Path], history: dict[str, dict], now: float | None = N
     if changed:
         _save(data)
     return summary(data, buys)
+
+
+def watched(seller: str) -> bool:
+    low = str(seller or "").lower()
+    return any(w in low for w in WATCH_SELLERS)
+
+
+def postsale_todo(folders: list[Path], history: dict[str, dict], now: float | None = None, days: int = 7) -> list[dict]:
+    """Что открыть в Post-Sale Results: машины интересных продавцов и купленные на CarMax, чьи живые торги на Manheim уже
+    прошли (итоги на сайте — на следующий день), а цены продажи в истории ещё нет. По площадке и дню → марки → машины."""
+    from .results import CODES
+    now = time.time() if now is None else now
+    today = dt.date.fromtimestamp(now)
+    since = (today - dt.timedelta(days=days)).isoformat()
+    buys = carmax_buys(history)
+    have = {(str(r.get("code") or ""), r["date"][:10], str(r.get("year", "")), str(r.get("make", "")).upper(), re.sub(r"\D", "", str(r.get("miles", ""))))
+            for r in history.values() if str(r.get("auction", "")).lower().startswith("manheim") and r.get("price")}
+    code_of = {name.lower(): code for code, name in CODES.items()}
+    groups: dict = {}
+    seen = set()
+    for path in exports(folders, now):
+        try:
+            listed = read_export(path)
+        except (OSError, csv.Error):
+            continue
+        for r in listed:
+            if r["kind"] != "торги" or not r["when"] or not (since <= r["when"] < today.isoformat()):
+                continue
+            why = "продавец " + r["seller"] if watched(r["seller"]) else ""
+            buy = buys.get(r["vin"])
+            if buy and buy["date"] <= r["when"]:
+                why = why or f"куплена на CarMax {buy.get('buyer') or ''} {buy['date'][5:]}".strip()
+            if not why or (r["vin"], r["when"]) in seen:
+                continue
+            seen.add((r["vin"], r["when"]))
+            words = r["car"].split()
+            code = code_of.get(r["house"].lower(), "")
+            done = (code, r["when"], words[0] if words else "", words[1].upper() if len(words) > 1 else "", re.sub(r"\D", "", r["miles"])) in have
+            g = groups.setdefault((r["house"], r["when"]), {"house": r["house"], "date": r["when"], "code": code,
+                                                             "url": POSTSALE_URL.format(code=code, date=r["when"]) if code else "", "makes": {}})
+            g["makes"].setdefault(words[1] if len(words) > 1 else "?", []).append(
+                {"car": r["car"], "vin": r["vin"], "miles": r["miles"], "lane": r["lane"], "seller": r["seller"], "mmr": r["mmr"], "why": why, "done": done})
+    out = []
+    for g in sorted(groups.values(), key=lambda g: (g["date"], g["house"]), reverse=True):
+        makes = sorted(g["makes"].items(), key=lambda kv: (all(c["done"] for c in kv[1]), -len(kv[1]), kv[0]))
+        out.append({**g, "makes": [{"make": m, "cars": cs, "done": all(c["done"] for c in cs)} for m, cs in makes]})
+    return out
 
 
 def rows(data: dict) -> list[dict]:
@@ -243,7 +302,29 @@ def summary(data: dict, buys: dict[str, dict]) -> dict:
             "markup": round(statistics.median(marks)) if marks else None, "by_buyer": by_buyer[:12]}
 
 
-def page(data: dict, buys: dict[str, dict]) -> str:
+def todo_html(todo: list[dict]) -> str:
+    """Блок «📋 Что проверить в Post-Sale Results» для страницы /resale."""
+    import html
+    e = html.escape
+    if not todo:
+        return ("<h2>📋 Что проверить в Post-Sale Results</h2><p class='muted'>Сейчас нечего: нет прошедших живых торгов Manheim (за неделю) "
+                "с машинами интересных продавцов или с CarMax — или их цены уже есть.</p>")
+    out = ["<h2>📋 Что проверить в Post-Sale Results</h2><p class='muted'>Итоги Manheim появляются на следующий день и показываются по одной "
+           "марке. Откройте ссылку дня, выберите марку из списка ниже и нажмите закладку «💾 Сохранить для анализа» — программа сама найдёт "
+           "машину по году, марке и пробегу. Сделанное отмечается ✓. Машины OVE (Buy Now) в Post-Sale Results обычно не попадают — "
+           "их здесь нет.</p>"]
+    for g in todo:
+        left = sum(1 for m in g["makes"] if not m["done"])
+        link = f"<a href='{e(g['url'])}' target='_blank' rel='noopener'>открыть Post-Sale Results ↗</a>" if g["url"] else "<span class='muted'>код площадки неизвестен — откройте вручную</span>"
+        out.append(f"<h3 style='margin:12px 0 4px'>{e(g['house'])} · торги {e(g['date'])} · марок проверить: {left} · {link}</h3><ul>")
+        for m in g["makes"]:
+            cars = "; ".join(f"{'✓ ' if c['done'] else ''}{e(c['car'])} — {int(float(c['miles'] or 0)):,} mi, {e(c['lane'])}, {e(c['why'])}" for c in m["cars"])
+            out.append(f"<li>{'✓' if m['done'] else '☐'} <b>{e(m['make'])}</b> ({len(m['cars'])}): <span class='muted'>{cars}</span></li>")
+        out.append("</ul>")
+    return "".join(out)
+
+
+def page(data: dict, buys: dict[str, dict], todo: list[dict] | None = None) -> str:
     """Страница /resale: сводка по покупателям CarMax и все найденные машины."""
     import html
     sm = summary(data, buys)
@@ -270,6 +351,7 @@ def page(data: dict, buys: dict[str, dict]) -> str:
              "Как пополнить: в Manheim найдите машины (ближайшие площадки и OVE), нажмите экспорт в CSV и положите файл в «Загрузки» "
              "(или «Загрузки/Lot Analyzer») — программа сама сверит VIN с покупками на CarMax. Наценка — цена на Manheim (продана → Buy Now → "
              "ставка OVE → MMR) минус цена покупки на CarMax.</p>")
+    intro += todo_html(todo or [])
     if not found:
         return head + intro + "<p><b>Совпадений пока нет.</b> Нужна выгрузка Manheim, сделанная после торгов CarMax, по которым есть итоги с покупателями.</p></body></html>"
     t1 = ["<h2>Кто покупает на CarMax и выставляет на Manheim</h2><div class='wrap'><table><tr><th>Покупатель на CarMax</th>"

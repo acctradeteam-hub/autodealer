@@ -50,7 +50,7 @@ GROUPS = ("popular", "ev", "truck", "other")
 # Версия закладки (как LA_VERSION в tools/bookmarklet/save_auction_page.js): файлы старой закладки окно помечает.
 BOOKMARKLET_VERSION = "2026-10-07.1"
 EXTENSION_VERSION = "2.35"
-PROGRAM_VERSION = "2026-12-01.18"       # видно в окне; новая версия при запуске закрывает запущенную старую            # tools/kbb_extension/manifest.json — окно просит обновить старое
+PROGRAM_VERSION = "2026-12-01.19"       # видно в окне; новая версия при запуске закрывает запущенную старую            # tools/kbb_extension/manifest.json — окно просит обновить старое
 LOGGER_STATUS: dict = {}              # запись торгов (расширение 2.20+): шаг, счётчики, файл итогов
 LOGGER_FILE = re.compile(r"^auction_all_\d{4}-\d\d-\d\d_\d{4}\.csv$")
 KBB_WEEK_PATH = DATA_DIR / "kbb_week.json"        # «KBB на неделю»: у каких машин KBB уже спрашивали и сколько раз
@@ -2465,7 +2465,8 @@ def make_handler(folders: list[Path], costs_path: Path, cache: PageCache):
             elif url.path == "/resale":                # «🔁 Перепродажи»: кто купил на CarMax и выставил на Manheim, наценка
                 history = results.load_history()
                 resale.refresh(folders, history)
-                self._send(resale.page(resale.load(), resale.carmax_buys(history)).encode("utf-8"), "text/html; charset=utf-8")
+                self._send(resale.page(resale.load(), resale.carmax_buys(history), resale.postsale_todo(folders, history)).encode("utf-8"),
+                           "text/html; charset=utf-8")
             elif url.path in ("/agent/cg", "/agent/fb"):   # Claude в Chrome (ярлык по расписанию): задание + поле ответа — agent_auto.py
                 s = url.path[-2:]
                 costs_now = load_costs(costs_path)

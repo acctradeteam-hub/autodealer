@@ -3,7 +3,9 @@
 Файлы из «Загрузок», которые окно подхватывает само:
   * CSV итогов дорожки Simulcast (Run #, Year/Make/Model, VIN, CR, Odometer, MMR Avg, Outcome, Sale Price) —
     площадка по коду в имени файла (manheim_scaa_lane03_… → SCAA);
-  * PDF «Manheim – Post-Sale Results – Vehicle Listing» (год, марка, модель, пробег, цена; код и дата в шапке).
+  * PDF «Manheim – Post-Sale Results – Vehicle Listing» (год, марка, модель, пробег, цена; код и дата в шапке);
+  * та же страница Post-Sale Results, сохранённая закладкой «💾 Сохранить для анализа» (HTML, 08.12): на сайте её
+    показывают по одной марке — каждая сохранённая марка = свой файл, всё копится в истории.
 
 Всё прочитанное копится в data/auction_results.csv (не пропадает через сутки, как файлы в «Загрузках»).
 Машина лота находится по VIN, а если его нет (PDF) — по году, марке и точному пробегу.
@@ -26,7 +28,7 @@ HISTORY_PATH = DATA_DIR / "auction_results.csv"
 FIELDS = ("key", "date", "auction", "code", "lot", "vin", "year", "make", "model", "miles", "cr", "mmr", "outcome", "price", "source", "remarks", "kbb", "buyer")
 # Коды площадок Manheim → название, как оно стоит в списках («CA - Manheim California»).
 CODES = {"CADE": "Manheim California", "SCAA": "Manheim Southern California", "RAA": "Manheim Riverside",
-         "SDAA": "Manheim San Diego", "SFAA": "Manheim San Francisco Bay", "NVAA": "Manheim Nevada",
+         "SDAA": "Manheim Oceanside", "SFAA": "Manheim San Francisco Bay", "NVAA": "Manheim Nevada",
          "FRES": "Manheim Fresno", "PHXA": "Manheim Phoenix"}
 BANDS = (5000, 10000, 20000, 1e9)
 LANE_HEADER = ("Run #", "Year/Make/Model", "VIN", "Outcome", "Sale Price")
@@ -52,6 +54,47 @@ def is_lane_csv(path: Path) -> bool:
 
 def is_postsale_pdf(path: Path) -> bool:
     return path.suffix.lower() == ".pdf" and re.search(r"post.?sale", path.name, re.I) is not None
+
+
+def is_postsale_html(path: Path) -> bool:
+    """Страница Manheim Post-Sale Results (Vehicle Listing), сохранённая закладкой."""
+    if path.suffix.lower() not in (".html", ".htm") or not re.search(r"post.?sale", path.name, re.I):
+        return False
+    try:
+        with path.open(encoding="utf-8", errors="replace") as handle:
+            head = handle.read(400_000)
+    except OSError:
+        return False
+    return "Post-Sale Results" in head and "MarketReportVehicles" in head
+
+
+def read_postsale_html(path: Path) -> list[dict]:
+    """Post-Sale Results (HTML): год, марка, модель, комплектация, цвет, пробег, цена. VIN нет — машина находится по году,
+    марке и точному пробегу (выгрузка Manheim до торгов / «🔁 Перепродажи»). Площадка и дата — из адреса страницы."""
+    import html as _html
+    text = path.read_text(encoding="utf-8", errors="replace")
+    url = re.search(r"MarketReportVehicles\?auctionID=([A-Z0-9]+)&(?:amp;)?saleDate=(\d{4}-\d{2}-\d{2})", text)
+    head = re.search(r"\b([A-Z]{3,5})\s+(\d{2})/(\d{2})/(\d{4})\s+Sales Results", text)
+    code = url.group(1) if url else (head.group(1) if head else "")
+    date = url.group(2) if url else (f"{head.group(4)}-{head.group(2)}-{head.group(3)}" if head else "")
+    crumb = re.search(r'aria-current="page"[^>]*>\s*(Manheim [^<]{2,40}?)\s*<', text)
+    name = crumb.group(1).strip() if crumb else CODES.get(code, code)
+    tbody = text[text.find("ant-table-tbody"):]
+    cols = [_html.unescape(c).strip() for c in re.findall(r'class="ant-table-column-title">([^<]*)<', text[:text.find("ant-table-tbody")])]
+    cols = cols[:14] if len(cols) >= 14 else ["Year", "Make", "Model", "Subseries", "Color", "Drs", "Cyl", "Fuel", "Trans", "4x4", "Radio", "Int", "Odometer", "Price"]
+    out = []
+    for row in re.findall(r'<tr[^>]*class="ant-table-row[^"]*"[^>]*>(.*?)</tr>', tbody, re.S):
+        cells = [_html.unescape(re.sub(r"<[^>]+>", "", c)).strip() for c in re.findall(r"<td[^>]*>(.*?)</td>", row, re.S)]
+        r = dict(zip(cols, cells))
+        price, miles = _num(r.get("Price")), _num(r.get("Odometer"))
+        if not (r.get("Year") and r.get("Make") and price):
+            continue
+        rec = {"date": date, "auction": name, "code": code, "lot": "", "vin": "", "year": r["Year"], "make": r["Make"],
+               "model": " ".join(x for x in (r.get("Model", ""), r.get("Subseries", "")) if x), "miles": str(int(miles)) if miles else "",
+               "cr": "", "mmr": "", "outcome": "Sold", "price": str(int(price)), "source": path.name, "remarks": r.get("Color", ""), "kbb": ""}
+        rec["key"] = _key(rec)
+        out.append(rec)
+    return out
 
 
 def _key(rec: dict) -> str:
@@ -183,7 +226,7 @@ def is_runlist_pdf(path: Path) -> bool:
 
 def is_results_file(path: Path) -> bool:
     return (is_auction_logger(path) or is_lane_csv(path) or is_manheim_lanes_csv(path) or is_carmax_site_csv(path) or is_velocicast_page(path) or is_velocicast_export(path) or is_carmax_ru_table(path) or is_carmax_sale_results(path)
-            or is_postsale_pdf(path) or is_carmax_results(path))
+            or is_postsale_pdf(path) or is_postsale_html(path) or is_carmax_results(path))
 
 
 CARMAX_TABLE_HEAD = "Location,Lane,Lot #,Year/Make/Model,VIN"
@@ -606,6 +649,8 @@ def read_file(path: Path) -> list[dict]:
         return read_lane_csv(path)
     if is_postsale_pdf(path):
         return read_postsale_pdf(path)
+    if is_postsale_html(path):
+        return read_postsale_html(path)
     if is_carmax_results(path):
         return read_carmax(path)
     return []
