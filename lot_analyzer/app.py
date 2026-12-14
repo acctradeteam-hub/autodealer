@@ -50,7 +50,7 @@ GROUPS = ("popular", "ev", "truck", "other")
 # Версия закладки (как LA_VERSION в tools/bookmarklet/save_auction_page.js): файлы старой закладки окно помечает.
 BOOKMARKLET_VERSION = "2026-10-07.1"
 EXTENSION_VERSION = "2.35"
-PROGRAM_VERSION = "2026-12-01.19"       # видно в окне; новая версия при запуске закрывает запущенную старую            # tools/kbb_extension/manifest.json — окно просит обновить старое
+PROGRAM_VERSION = "2026-12-01.20"       # видно в окне; новая версия при запуске закрывает запущенную старую            # tools/kbb_extension/manifest.json — окно просит обновить старое
 LOGGER_STATUS: dict = {}              # запись торгов (расширение 2.20+): шаг, счётчики, файл итогов
 LOGGER_FILE = re.compile(r"^auction_all_\d{4}-\d\d-\d\d_\d{4}\.csv$")
 KBB_WEEK_PATH = DATA_DIR / "kbb_week.json"        # «KBB на неделю»: у каких машин KBB уже спрашивали и сколько раз
@@ -365,7 +365,10 @@ UPCOMING_DAYS = 7
 # Camry — и Hybrid, без Camry Solara; Accord — и Hybrid / Plug-in, без Crosstour; CX-5 — без CX-50 / CX-30 / MX-5).
 MODEL_BUTTONS = {"civic": ("honda", r"^civic\b"), "corolla": ("toyota", r"^corolla\b(?!\s*cross)"),
                  "camry": ("toyota", r"^camry\b(?!\s*solara)"), "accord": ("honda", r"^accord\b(?!\s*crosstour)"),
-                 "cx5": ("mazda", r"^(mazda\s*)?cx-?5\b")}
+                 "cx5": ("mazda", r"^(mazda\s*)?cx-?5\b"),
+                 # 14.12: Mazda 3, Mazda 6, Honda Fit, Honda CR-V (и Hybrid), Toyota RAV4 (и Hybrid / Prime)
+                 "mazda3": ("mazda", r"^(mazda\s*)?3\b"), "mazda6": ("mazda", r"^(mazda\s*)?6\b"), "fit": ("honda", r"^fit\b"),
+                 "crv": ("honda", r"^cr-?v\b"), "rav4": ("toyota", r"^rav\s*-?4\b")}
 
 
 # Своя папка в «Загрузках»: файлы закладки и расширения (KBB, страницы аукционов) — туда, «Загрузки» не засоряются.
@@ -3554,7 +3557,7 @@ let models=[];try{models=(localStorage.getItem('la-models')||'').split(',').filt
 const vinOf=s=>{const t=String(s||'').trim().toUpperCase();if(!/^[A-HJ-NPR-Z0-9]{6,17}$/.test(t))return '';return t.length===17||(t.match(/\d/g)||[]).length>=5?t:''};
 let onlyHybrid=false;try{onlyHybrid=localStorage.getItem('la-hybrid')==='1'}catch(e){}
 function setHybrid(on){onlyHybrid=on;try{localStorage.setItem('la-hybrid',on?'1':'')}catch(e){}drawModels();refresh()}
-const MODEL_NAMES={civic:'Honda Civic',corolla:'Toyota Corolla',camry:'Toyota Camry',accord:'Honda Accord',cx5:'Mazda CX-5'};
+const MODEL_NAMES={civic:'Honda Civic',corolla:'Toyota Corolla',camry:'Toyota Camry',accord:'Honda Accord',cx5:'Mazda CX-5',mazda3:'Mazda 3',mazda6:'Mazda 6',fit:'Honda Fit',crv:'Honda CR-V',rav4:'Toyota RAV4'};
 function drawModels(){const e=$('modelbtns');if(!e)return;e.innerHTML=Object.entries(MODEL_NAMES).map(([m,t])=>`<button type="button" class="${models.includes(m)?'on':''}" onclick="toggleModel('${m}')" title="Только ${t}; можно нажать несколько — одним списком; ещё раз — выключить">${t}</button>`).join('')+
  `<button type="button" class="${onlyHybrid?'on':''}" onclick="setHybrid(${!onlyHybrid})" title="Только гибриды и plug-in: Prius, Camry / RAV4 / Accord / CR-V Hybrid, Lexus …h, Insight и т.п. Вместе с кнопкой модели — гибриды этой модели. Ещё раз — все машины">🔋 Гибриды</button>`}
 function toggleModel(m){models=models.includes(m)?models.filter(x=>x!==m):models.concat([m]);try{localStorage.setItem('la-models',models.join(','))}catch(e){}drawModels();refresh()}
@@ -3689,7 +3692,7 @@ function esc(s){return String(s||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt
 /* Показываем только ответ на последний запрос: опоздавший старый (без нового фильтра) не затирает таблицу. */
 let refreshNo=0;
 /* Вкладки: в каждой — только свои машины, сверху самые выгодные. Выбранная вкладка запоминается. */
-const TABS=[['popular','★ Популярные','Corolla, Civic, Civic Hybrid, Camry, Accord, Mazda3 (с 2012), CR-V, RAV4, CX-5, Mazda6, Highlander, Avalon, Tacoma, Odyssey, Sienna, Prius, Camry / CR-V / RAV4 / Avalon Hybrid, Honda Clarity, Honda Insight, Chevrolet Volt, все Lexus, Model 3 2022 SR'],
+const TABS=[['popular','★ Популярные','Corolla, Civic, Civic Hybrid, Camry, Accord, Honda Fit, Mazda3 (с 2012), CR-V, RAV4, CX-5, Mazda6, Highlander, Avalon, Tacoma, Odyssey, Sienna, Prius, Camry / CR-V / RAV4 / Avalon Hybrid, Honda Clarity, Honda Insight, Chevrolet Volt, все Lexus, Model 3 2022 SR'],
  ['ev','⚡ Электромобили','без смог-теста'],['truck','🛻 Пикапы','F-150, Silverado, Sierra, Ram, Tacoma, Tundra, Colorado, Frontier, Ranger, Ridgeline, Gladiator, Maverick …'],['other','Остальные','все прочие марки и модели']];
 let tab='popular',lastData=null;try{tab=localStorage.getItem('la-tab')||'popular'}catch(e){}
 function setTab(g){tab=g;try{localStorage.setItem('la-tab',g)}catch(e){}if(lastData)render(lastData);window.scrollTo({top:$('tabs').getBoundingClientRect().top+window.scrollY-10})}

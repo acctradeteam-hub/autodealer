@@ -228,6 +228,21 @@ class TestOneWindow(unittest.TestCase):
         self.assertTrue(hit("accord", "Honda", "Accord Hybrid EX-L"))
         self.assertFalse(hit("accord", "Honda", "Accord Crosstour EX"))
         self.assertFalse(hit("corolla", "Toyota", "Corolla Cross LE"))
+        # 14.12: Mazda 3, Mazda 6, Honda Fit, Honda CR-V, Toyota RAV4
+        self.assertTrue(hit("mazda3", "Mazda", "Mazda3 I Touring"))
+        self.assertTrue(hit("mazda3", "Mazda", "3 Sport"))
+        self.assertFalse(hit("mazda3", "Mazda", "Mazda6 I Sport"))
+        self.assertFalse(hit("mazda3", "Mazda", "CX-30 Select"))
+        self.assertTrue(hit("mazda6", "Mazda", "Mazda6 I Grand Touring"))
+        self.assertFalse(hit("mazda6", "Mazda", "Mazda3 S"))
+        self.assertTrue(hit("fit", "Honda", "Fit EX"))
+        self.assertFalse(hit("fit", "Toyota", "Fit EX"))
+        self.assertTrue(hit("crv", "Honda", "CR-V EX-L"))
+        self.assertTrue(hit("crv", "Honda", "CR-V Hybrid Sport"))
+        self.assertFalse(hit("crv", "Honda", "HR-V EX"))
+        self.assertTrue(hit("rav4", "Toyota", "RAV4 XLE"))
+        self.assertTrue(hit("rav4", "Toyota", "RAV4 Hybrid SE"))
+        self.assertFalse(hit("rav4", "Toyota", "Highlander LE"))
         self.assertTrue(hit("cx5", "Mazda", "CX-5 Grand Touring"))     # 05.12: кнопка Mazda CX-5
         self.assertTrue(hit("cx5", "Mazda", "CX5 Touring"))
         for other in ("CX-50 Premium", "CX-30 2.5 S", "MX-5 Miata", "CX-9 Touring", "Mazda3 Touring"):
@@ -237,7 +252,7 @@ class TestOneWindow(unittest.TestCase):
         base = f"http://127.0.0.1:{server.server_address[1]}"
         try:
             page = urllib.request.urlopen(base + "/").read().decode("utf-8")
-            for name in ("Honda Civic", "Toyota Corolla", "Toyota Camry", "Honda Accord", "Mazda CX-5"):
+            for name in ("Honda Civic", "Toyota Corolla", "Toyota Camry", "Honda Accord", "Mazda CX-5", "Mazda 3", "Mazda 6", "Honda Fit", "Honda CR-V", "Toyota RAV4"):
                 self.assertIn(name, page)
             every = json.loads(urllib.request.urlopen(base + "/api/rows?passed=1").read())["rows"]
             got = json.loads(urllib.request.urlopen(base + "/api/rows?passed=1&models=civic,camry,accord").read())["rows"]
@@ -3266,6 +3281,8 @@ class RemoteAccessTest(unittest.TestCase):
         self.assertTrue(popular.is_popular({"make": "Toyota", "model": "Sienna", "trim": "LE 8-Passenger", "year": "2017"}, costs))
         self.assertTrue(popular.is_popular({"make": "Honda", "model": "Odyssey", "trim": "Touring", "year": "2019"}, {}))   # и без costs.json
         self.assertFalse(popular.is_popular({"make": "Toyota", "model": "Tundra", "year": "2016"}, costs))
+        self.assertTrue(popular.is_popular({"make": "Honda", "model": "Fit", "trim": "EX", "year": "2015"}, costs))      # 14.12
+        self.assertTrue(popular.is_popular({"make": "Honda", "model": "Fit", "trim": "Sport", "year": "2009"}, {}))
 
 
 class CarfaxOnlineTest(unittest.TestCase):

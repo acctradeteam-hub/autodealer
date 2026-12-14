@@ -14,6 +14,7 @@ DEFAULT = [
     {"make": "Honda", "model": r"^civic\b.*\bhybrid"},
     {"make": "Toyota", "model": r"^camry"},
     {"make": "Honda", "model": r"^accord"},
+    {"make": "Honda", "model": r"^fit\b"},                # 14.12: Honda Fit — все годы
     {"make": "Mazda", "model": r"^(mazda\s*)?3\b", "year_from": 2012},
     {"make": "Honda", "model": r"^cr-?v"},
     {"make": "Toyota", "model": r"^rav\s*4"},
