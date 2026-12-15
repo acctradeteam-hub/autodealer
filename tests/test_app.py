@@ -254,6 +254,10 @@ class TestOneWindow(unittest.TestCase):
             page = urllib.request.urlopen(base + "/").read().decode("utf-8")
             for name in ("Honda Civic", "Toyota Corolla", "Toyota Camry", "Honda Accord", "Mazda CX-5", "Mazda 3", "Mazda 6", "Honda Fit", "Honda CR-V", "Toyota RAV4"):
                 self.assertIn(name, page)
+            # 15.12: порядок кнопок — Civic, Corolla, Mazda 3 | Accord, Camry, Mazda 6 | CR-V, RAV4, CX-5 | Fit
+            names = re.search(r"const MODEL_NAMES=\{(.*?)\};", page).group(1)
+            self.assertEqual(re.findall(r"(\w+):'", names), ["civic", "corolla", "mazda3", "accord", "camry", "mazda6", "crv", "rav4", "cx5", "fit"])
+            self.assertEqual(set(re.findall(r"(\w+):'", names)), set(app.MODEL_BUTTONS))
             every = json.loads(urllib.request.urlopen(base + "/api/rows?passed=1").read())["rows"]
             got = json.loads(urllib.request.urlopen(base + "/api/rows?passed=1&models=civic,camry,accord").read())["rows"]
         finally:

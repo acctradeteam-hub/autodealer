@@ -50,7 +50,7 @@ GROUPS = ("popular", "ev", "truck", "other")
 # Версия закладки (как LA_VERSION в tools/bookmarklet/save_auction_page.js): файлы старой закладки окно помечает.
 BOOKMARKLET_VERSION = "2026-10-07.1"
 EXTENSION_VERSION = "2.35"
-PROGRAM_VERSION = "2026-12-01.20"       # видно в окне; новая версия при запуске закрывает запущенную старую            # tools/kbb_extension/manifest.json — окно просит обновить старое
+PROGRAM_VERSION = "2026-12-01.21"       # видно в окне; новая версия при запуске закрывает запущенную старую            # tools/kbb_extension/manifest.json — окно просит обновить старое
 LOGGER_STATUS: dict = {}              # запись торгов (расширение 2.20+): шаг, счётчики, файл итогов
 LOGGER_FILE = re.compile(r"^auction_all_\d{4}-\d\d-\d\d_\d{4}\.csv$")
 KBB_WEEK_PATH = DATA_DIR / "kbb_week.json"        # «KBB на неделю»: у каких машин KBB уже спрашивали и сколько раз
@@ -3405,7 +3405,7 @@ input{font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:8
 tr.flash td{background:rgba(232,168,0,.18);transition:background 1s}.pv{display:block;font-size:12px;line-height:1.25;white-space:normal;max-width:120px;margin-top:3px}.pv b{white-space:nowrap}
 .voice{margin:3px 0;padding:3px 6px;border-left:3px solid var(--acc);font-size:12px}
 form.top{gap:8px}form.top input{padding:7px 8px;min-width:0}form.top .w-q{width:130px}form.top .w-y{width:58px}form.top .w-n{width:78px}form.top .w-vin{width:175px;font-variant-numeric:tabular-nums;text-transform:uppercase}form.top .brk{flex-basis:100%;height:0}
-.modelbtns{display:flex;flex-wrap:wrap;gap:6px;align-self:end}.modelbtns button{font-weight:700;padding:8px 12px;background:var(--bg);color:var(--acc);border:2px solid var(--acc)}.modelbtns button.on{background:var(--acc);color:#fff}
+.modelbtns{display:flex;flex-wrap:wrap;gap:6px;align-self:end}.modelbtns button{font-weight:700;padding:8px 12px;background:var(--bg);color:var(--acc);border:2px solid var(--acc)}.modelbtns button.on{background:var(--acc);color:#fff}.modelbtns button.gap{margin-left:10px}
 input#q{min-width:240px}button,a.btn{font:inherit;padding:8px 14px;border-radius:8px;border:1px solid var(--acc);background:var(--acc);color:#fff;cursor:pointer;text-decoration:none;display:inline-block}
 a.btn.sec,button.btn.sec{background:transparent;color:var(--acc)}button.btn.bad{border-color:var(--bad);color:var(--bad)}button.wait{opacity:.6;cursor:progress}a.mmrlink{color:var(--acc);text-decoration:underline dotted}body.busy #rows{opacity:.55;transition:opacity .12s}div.remarks{font-size:12px;margin-top:3px;max-width:420px}div.remarks mark{background:#f6d5d5;color:inherit;padding:0 2px;border-radius:3px}th.sorth{cursor:pointer;text-decoration:underline dotted}.sortbar{display:inline-flex;flex-wrap:wrap;gap:6px;align-items:center;margin-left:12px}#notesstate.bad{color:var(--bad)}.links{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
 table{width:100%;border-collapse:collapse;font-size:13px}th,td{padding:6px 4px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
@@ -3557,8 +3557,10 @@ let models=[];try{models=(localStorage.getItem('la-models')||'').split(',').filt
 const vinOf=s=>{const t=String(s||'').trim().toUpperCase();if(!/^[A-HJ-NPR-Z0-9]{6,17}$/.test(t))return '';return t.length===17||(t.match(/\d/g)||[]).length>=5?t:''};
 let onlyHybrid=false;try{onlyHybrid=localStorage.getItem('la-hybrid')==='1'}catch(e){}
 function setHybrid(on){onlyHybrid=on;try{localStorage.setItem('la-hybrid',on?'1':'')}catch(e){}drawModels();refresh()}
-const MODEL_NAMES={civic:'Honda Civic',corolla:'Toyota Corolla',camry:'Toyota Camry',accord:'Honda Accord',cx5:'Mazda CX-5',mazda3:'Mazda 3',mazda6:'Mazda 6',fit:'Honda Fit',crv:'Honda CR-V',rav4:'Toyota RAV4'};
-function drawModels(){const e=$('modelbtns');if(!e)return;e.innerHTML=Object.entries(MODEL_NAMES).map(([m,t])=>`<button type="button" class="${models.includes(m)?'on':''}" onclick="toggleModel('${m}')" title="Только ${t}; можно нажать несколько — одним списком; ещё раз — выключить">${t}</button>`).join('')+
+/* 15.12: по порядку слева — компактные (Civic, Corolla, Mazda 3), средние седаны (Accord, Camry, Mazda 6), кроссоверы (CR-V, RAV4, CX-5), потом Fit. */
+const MODEL_NAMES={civic:'Honda Civic',corolla:'Toyota Corolla',mazda3:'Mazda 3',accord:'Honda Accord',camry:'Toyota Camry',mazda6:'Mazda 6',crv:'Honda CR-V',rav4:'Toyota RAV4',cx5:'Mazda CX-5',fit:'Honda Fit'};
+const MODEL_GAP=['accord','crv','fit'];   /* с этих кнопок начинается следующая тройка — небольшой отступ */
+function drawModels(){const e=$('modelbtns');if(!e)return;e.innerHTML=Object.entries(MODEL_NAMES).map(([m,t])=>`<button type="button" class="${models.includes(m)?'on':''}${MODEL_GAP.includes(m)?' gap':''}" onclick="toggleModel('${m}')" title="Только ${t}; можно нажать несколько — одним списком; ещё раз — выключить">${t}</button>`).join('')+
  `<button type="button" class="${onlyHybrid?'on':''}" onclick="setHybrid(${!onlyHybrid})" title="Только гибриды и plug-in: Prius, Camry / RAV4 / Accord / CR-V Hybrid, Lexus …h, Insight и т.п. Вместе с кнопкой модели — гибриды этой модели. Ещё раз — все машины">🔋 Гибриды</button>`}
 function toggleModel(m){models=models.includes(m)?models.filter(x=>x!==m):models.concat([m]);try{localStorage.setItem('la-models',models.join(','))}catch(e){}drawModels();refresh()}
 let saleDay='';try{saleDay=localStorage.getItem('la-day')||''}catch(e){}

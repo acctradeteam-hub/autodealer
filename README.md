@@ -164,9 +164,9 @@ CSS-селекторов каждая страница разбирается ч
    подхватывает файлы из «Загрузок» и показывает одну таблицу по всем аукционам:
    потолок, «рынок», прибыль, вердикт, ссылка на лот. Сверху — что можно брать.
 
-4. Кнопки моделей над списком: Honda Civic, Toyota Corolla, Toyota Camry, Honda Accord,
-   Mazda CX-5, Mazda 3, Mazda 6, Honda Fit, Honda CR-V (и Hybrid), Toyota RAV4 (и Hybrid /
-   Prime) и «🔋 Гибриды» — можно нажать несколько сразу. «🛡 Carfax без ДТП» —
+4. Кнопки моделей над списком, тройками: Honda Civic, Toyota Corolla, Mazda 3 |
+   Honda Accord, Toyota Camry, Mazda 6 | Honda CR-V (и Hybrid), Toyota RAV4 (и Hybrid /
+   Prime), Mazda CX-5 | Honda Fit и «🔋 Гибриды» — можно нажать несколько сразу. «🛡 Carfax без ДТП» —
    только машины, у которых Carfax уже есть и в нём нет ДТП / повреждений, рамы, полной
    гибели и проблем с титулом (машины без Carfax в этот список не попадают).
    «📄 Только с титулом» — убирает машины без титула на руках («Title absent», «Title delay»,
