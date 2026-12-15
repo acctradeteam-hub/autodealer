@@ -20,15 +20,16 @@ from .resale import _name, carmax_buys
 
 PATH = DATA_DIR / "followup.json"
 DEFAULTS = {"buyers": ["WILLYS AUTO", "JS AUTO SALES", "ARICAL AUTOS", "AUTO SALES EXIM", "AD AUTO HOUSE", "WHITTON LEASING", "QUADRUM AUTO GROUP",
-                        "DRIVELINE", "MY CAR INC", "SYMBOLIC MOTOR CARS"], "after_days": 21, "since_days": 45,
+                        "DRIVELINE", "MY CAR INC", "SYMBOLIC MOTOR CARS", "AUTO EMPIRE"], "after_days": 21, "since_days": 45,
             "per_day": 20, "tries": 2, "retry_hours": 2, "gap_s": 20}
 
 
 # Дилеры, добавленные в список позже. 01.12: AD AUTO HOUSE — европейский премиум (Murrieta / Oceanside / Chino);
 # перепродают с CarMax на Manheim (списки Manheim 30.11): WHITTON LEASING (там — «Givemethevin LLC»), QUADRUM AUTO GROUP
 # («King House Auto Inc»), DRIVELINE (Used Cars и Pre Owned), MY CAR INC (и MY CAR CORP), SYMBOLIC MOTOR CARS («JSD Sales Never Pay Retail»).
+# 15.12: AUTO EMPIRE — Murrieta, популярные Toyota / Honda за ≈71% KBB; 14.12 перебил наши Civic, CR-V и Civic (21 машина).
 # Список уже правили на странице /followup — добавляем им один раз; сняли после этого — больше не возвращаем.
-ADD_ONCE = ("AD AUTO HOUSE", "WHITTON LEASING", "QUADRUM AUTO GROUP", "DRIVELINE", "MY CAR INC", "SYMBOLIC MOTOR CARS")
+ADD_ONCE = ("AD AUTO HOUSE", "WHITTON LEASING", "QUADRUM AUTO GROUP", "DRIVELINE", "MY CAR INC", "SYMBOLIC MOTOR CARS", "AUTO EMPIRE")
 
 
 def _add_once(data: dict) -> None:

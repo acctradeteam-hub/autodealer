@@ -1042,7 +1042,8 @@ class FollowupTest(unittest.TestCase):
         self.assertTrue(fu.again("5TDXK3DC1FS00000A"))
         self.assertEqual(fu.refresh(self.history, self.costs)["due"], 1)
         self.assertEqual(fu.set_buyers(remove="JS Auto Sales, LLC", costs=self.costs), ["WILLYS AUTO", "ARICAL AUTOS", "AUTO SALES EXIM", "AD AUTO HOUSE", "WHITTON LEASING",
-                                                                                              "QUADRUM AUTO GROUP", "DRIVELINE", "MY CAR INC", "SYMBOLIC MOTOR CARS"])
+                                                                                              "QUADRUM AUTO GROUP", "DRIVELINE", "MY CAR INC", "SYMBOLIC MOTOR CARS",
+                                                                                              "AUTO EMPIRE"])
         self.assertIn("DAMAS INC", fu.set_buyers(add="Damas Inc", costs=self.costs))
         # AD AUTO HOUSE добавлен позже: сняли сами — больше не возвращается
         self.assertNotIn("AD AUTO HOUSE", fu.set_buyers(remove="AD AUTO HOUSE", costs=self.costs))
@@ -1054,8 +1055,8 @@ class FollowupTest(unittest.TestCase):
         fu.PATH.write_text(json.dumps({"cars": {}, "buyers": ["WILLYS AUTO", "DAMAS INC"]}), encoding="utf-8")
         buyers = fu.config(self.costs, fu.load())["buyers"]
         self.assertEqual(buyers[:3], ["WILLYS AUTO", "DAMAS INC", "AD AUTO HOUSE"])
-        for name in ("AD AUTO HOUSE", "WHITTON LEASING LLC", "DRIVELINE USED CARS", "DRIVELINE PRE OWNED", "MY CAR INC", "QUADRUM AUTO GROUP"):
-            self.assertTrue(fu.watched(name, buyers), name)
+        for name in ("AD AUTO HOUSE", "WHITTON LEASING LLC", "DRIVELINE USED CARS", "DRIVELINE PRE OWNED", "MY CAR INC", "QUADRUM AUTO GROUP", "AUTO EMPIRE"):
+            self.assertTrue(fu.watched(name, buyers), name)      # 15.12: AUTO EMPIRE
 
     def test_endpoint_and_window(self) -> None:
         self.results.save_history(self.history)
