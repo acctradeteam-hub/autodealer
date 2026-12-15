@@ -201,7 +201,8 @@ CSS-селекторов каждая страница разбирается ч
 
 8. Итоги Manheim (Post-Sale Results) — на сайте Manheim на следующий день, по одной марке, без VIN. Страница
    «🔁 Перепродажи» (/resale) показывает «📋 Что проверить в Post-Sale Results»: машины интересных продавцов
-   (My Car, Givemethevin = Whitton, King House = Quadrum, JSD Sales = Symbolic, Driveline, Rideguide = 1 Auto Deal)
+   (My Car, Givemethevin = Whitton, King House = Quadrum, JSD Sales = Symbolic, Driveline, Rideguide = 1 Auto Deal,
+   Gossler Motors)
    и машины, купленные на CarMax, чьи живые торги прошли, — по площадке, дню и марке, со ссылкой на день. Открыли,
    выбрали марку, нажали «💾 Сохранить для анализа» — программа найдёт машину по году, марке и пробегу (из выгрузки
    Manheim до торгов) и запишет цену продажи; марка отмечается ✓. Автоматически сайт Manheim программа не обходит.

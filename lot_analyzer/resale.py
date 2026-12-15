@@ -31,8 +31,9 @@ from .paths import DATA_DIR
 
 PATH = DATA_DIR / "resale.json"
 # Продавцы на Manheim, за которыми следим (имя на Manheim ≠ имени на CarMax): My Car (MY CAR INC / CORP),
-# Givemethevin (Whitton Leasing), King House Auto (Quadrum), JSD Sales Never Pay Retail (Symbolic), Driveline, Rideguide (1 Auto Deal).
-WATCH_SELLERS = ("my car", "givemethevin", "king house", "jsd sales", "driveline", "rideguide")
+# Givemethevin (Whitton Leasing), King House Auto (Quadrum), JSD Sales Never Pay Retail (Symbolic), Driveline, Rideguide (1 Auto Deal),
+# 15.12: Gossler Motors (на Manheim — под своим именем).
+WATCH_SELLERS = ("my car", "givemethevin", "king house", "jsd sales", "driveline", "rideguide", "gossler")
 POSTSALE_URL = "https://postsales.manheim.com/postsales/MarketReportVehicles?auctionID={code}&saleDate={date}&country=USA&locale=en-US"
 FILE_DAYS = 60            # выгрузки Manheim не старше 60 дней
 KEEP_DAYS = 180           # совпадения хранятся полгода
