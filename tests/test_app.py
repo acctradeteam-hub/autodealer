@@ -1043,7 +1043,7 @@ class FollowupTest(unittest.TestCase):
         self.assertEqual(fu.refresh(self.history, self.costs)["due"], 1)
         self.assertEqual(fu.set_buyers(remove="JS Auto Sales, LLC", costs=self.costs), ["WILLYS AUTO", "ARICAL AUTOS", "AUTO SALES EXIM", "AD AUTO HOUSE", "WHITTON LEASING",
                                                                                               "QUADRUM AUTO GROUP", "DRIVELINE", "MY CAR INC", "SYMBOLIC MOTOR CARS",
-                                                                                              "AUTO EMPIRE", "GOSSLER MOTORS"])
+                                                                                              "AUTO EMPIRE", "GOSSLER MOTORS", "ROMCAR", "1 AUTO DEAL"])
         self.assertIn("DAMAS INC", fu.set_buyers(add="Damas Inc", costs=self.costs))
         # AD AUTO HOUSE добавлен позже: сняли сами — больше не возвращается
         self.assertNotIn("AD AUTO HOUSE", fu.set_buyers(remove="AD AUTO HOUSE", costs=self.costs))

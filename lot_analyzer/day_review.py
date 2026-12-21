@@ -36,7 +36,7 @@ POPULAR = [("Civic", r"^honda civic"), ("Corolla", r"^toyota corolla(?! cross)")
            ("Lexus ES", r"^lexus es"), ("Lexus RX", r"^lexus rx"), ("Lexus CT", r"^lexus ct"), ("Tesla Model 3", r"^tesla model 3")]
 ME = ("AUTOANTS",)
 # Кроме списка «Повторный Carfax» (/followup) — ещё дилеры, за которыми следим в разборах.
-EXTRA_DEALERS = ("1 AUTO DEAL", "ZEE MOTORS", "GM MAX AUTO SALES", "EZ AUTO SALES", "SNB AUTO GROUP", "GARAGE HAUS")
+EXTRA_DEALERS = ("1 AUTO DEAL", "ROMCAR", "ZEE MOTORS", "GM MAX AUTO SALES", "EZ AUTO SALES", "SNB AUTO GROUP", "GARAGE HAUS")
 WEEKDAYS = ("пн", "вт", "ср", "чт", "пт", "сб", "вс")
 CARFAX_GROUPS = ("1 владелец, 0 ДТП", "0 ДТП, 2+ владельца", "ДТП / повреждения")
 
@@ -78,6 +78,7 @@ def read(path: Path) -> tuple[list[dict], dict[str, list[tuple[int, str, float]]
                 price = _num(r.get("Цена продажи"))
                 lots.append({"vin": vin, "date": (r.get("Дата торгов") or "")[:10], "place": _place(r.get("Аукцион")),
                              "lot": f"{(r.get('Лейн') or '').strip()}/{(r.get('Лот #') or '').strip()}".strip("/"),
+                             "lane": (r.get("Лейн") or "").strip(), "run": (r.get("Лот #") or "").strip(),
                              "car": f"{r.get('Год') or ''} {(r.get('Марка / модель') or '').replace('(no trim)', '')}".strip(),
                              "make_model": (r.get("Марка / модель") or "").strip(), "miles": _num(r.get("Пробег, mi") or r.get("Пробег (mi)")),
                              "sold": result.startswith("продано") and bool(price), "result": (r.get("Результат") or "").strip(),
@@ -207,11 +208,13 @@ def _day_stats(lots: list[dict], forecasts: dict[str, dict], day: str) -> dict:
 
 
 def build(day: str, found: dict[str, Path], forecasts: dict[str, dict], history: dict[str, dict], dealers: list[str],
-          carfax_data: dict[str, dict] | None = None, trend_days: int = 8, same_weekday: int = 3) -> dict:
+          carfax_data: dict[str, dict] | None = None, trend_days: int = 8, same_weekday: int = 3, history_days: int = 35) -> dict:
     """Всё о дне торгов `day` по файлу found[day]: словарь для страницы и Excel."""
     path = found.get(day)
     if not path:
         return {}
+    seen: set[str] = set()
+    dealers = [d for d in dealers if _name(d) and not (_name(d) in seen or seen.add(_name(d)))]     # без повторов (список /followup + свои)
     lots, steps = read(path)
     by_vin = {x["vin"]: x for x in lots if x["vin"]}
     sold = [x for x in lots if x["sold"]]
@@ -226,7 +229,8 @@ def build(day: str, found: dict[str, Path], forecasts: dict[str, dict], history:
 
     def car_row(x: dict, **extra) -> dict:
         f = fc[x["vin"]]
-        return {"place": x["place"], "lot": x["lot"], "car": x["car"], "miles": x["miles"], "vin": x["vin"], "result": x["result"],
+        return {"date": x.get("date") or day, "place": x["place"], "lot": x["lot"], "lane": x.get("lane", ""), "run": x.get("run", ""),
+                "car": x["car"], "miles": x["miles"], "vin": x["vin"], "result": x["result"],
                 "price": x["price"], "buyer": x["buyer"], "under": x["under"], "underbid": x["underbid"], "dealers": x["dealers"],
                 "kbb": kbb(x), "kbb_est": _num(f.get("kbb_estimate_usd")), "ceiling": ceiling(x), "market": _num(f.get("market_estimate_usd")),
                 "verdict": f.get("verdict") or "", "notes": notes(x), "who": lad.get(x["vin"], ("", ""))[0], "chain": lad.get(x["vin"], ("", ""))[1], **extra}
@@ -293,9 +297,28 @@ def build(day: str, found: dict[str, Path], forecasts: dict[str, dict], history:
                         "tried": len(t), "second": len(s2), "heavy": sum(1 for x in b if HEAVY.search(notes(x))), "kbb_share": _med(shares),
                         "places": collections.Counter(x["place"] for x in b).most_common(), "prev": hist,
                         "names": sorted({x["buyer"] for x in b}),
-                        "cars": [car_row(x) for x in sorted(b, key=lambda x: -x["price"])],
-                        "seconds": [car_row(x) for x in s2]})
+                        "cars": [car_row(x) for x in sorted(b, key=lambda x: (x["place"], x["lane"], _num(x["run"]) or 0))],
+                        "seconds": [car_row(x) for x in s2],
+                        "lost": [car_row(x, their=max(a for _, d, a in steps.get(x["vin"], []) if _tracked(d, [key])))
+                                 for x in sorted(t, key=lambda x: (x["place"], x["lane"], _num(x["run"]) or 0)) if not _tracked(x["buyer"], [key])],
+                        "history": []})
     friends.sort(key=lambda f: (-f["n"], -f["tried"]))
+    # покупки друзей за прошлые дни (до history_days дней назад) — какие машины, где, почём
+    d0 = dt.date.fromisoformat(day)
+    by_key = {f["dealer"]: f for f in friends}
+    for d in sorted((d for d in found if d < day and (d0 - dt.date.fromisoformat(d)).days <= history_days), reverse=True):
+        items = prev[d][0] if d in prev else read(found[d])[0]
+        for x in items:
+            key = _tracked(x["buyer"], dealers) if x["sold"] else ""
+            if not key:
+                continue
+            if key not in by_key:
+                by_key[key] = {"dealer": key, "n": 0, "sum": 0, "median": None, "tried": 0, "second": 0, "heavy": 0, "kbb_share": None,
+                               "places": [], "prev": {}, "names": [], "cars": [], "seconds": [], "lost": [], "history": []}
+                friends.append(by_key[key])
+            by_key[key]["history"].append({"date": d, "place": x["place"], "lot": x["lot"], "lane": x["lane"], "run": x["run"], "car": x["car"],
+                                           "miles": x["miles"], "vin": x["vin"], "price": x["price"], "buyer": x["buyer"], "under": x["under"],
+                                           "underbid": x["underbid"], "dealers": x["dealers"]})
 
     # топ покупателей
     by_buyer = collections.defaultdict(list)
@@ -463,17 +486,27 @@ def page(rep: dict) -> str:
     parts.append(f"""<div class=card><h2>Ваши ставки</h2><p>Ставили на {s['lots']} машин, купили {s['won']}, вторыми были {s['second']} раз.
 Ушли не дороже нашего потолка, а не купили: <b>{s['below']}</b>. Обычно не хватало {_m(s['gap'])}; ваша ставка — {_p(s['share'])} от цены, за которую ушла машина.</p>
 {_table(['Машина (нажмите — кто торговался)', 'MP', 'Ставка', 'Ушла за', 'Купил', '2-й', 'Потолок', 'KBB', 'Итог', 'Замечания'], rows, 'ставок не было')}</div>""")
-    # друзья
-    rows, cars = [], []
+    # друзья: сводка, потом по каждому — что купил (на виду), где ставил и проиграл, покупки за прошлые дни
+    rows, blocks = [], []
     for f in rep["friends"]:
-        rows.append([f"<b>{esc(f['dealer'])}</b>", str(f["n"]), _m(f["sum"]), _m(f["median"]), str(f["heavy"]), str(f["tried"]), str(f["second"]),
-                     " · ".join(f"{_dd(d)}: {n}" for d, n in f["prev"].items()), esc(", ".join(f"{p} {n}" for p, n in f["places"]))])
-        for c in f["cars"]:
-            cars.append([esc(f["dealer"]), _car_cell(c), _m(c["price"]), _m(c["kbb"] or c["kbb_est"]), _m(c["ceiling"]), esc(c["under"]),
-                         f"<span class=m>{esc(c['notes'][:80])}</span>"])
+        rows.append([f"<a href='#d-{re.sub(r'[^A-Za-z0-9]+', '-', f['dealer'])}'><b>{esc(f['dealer'])}</b></a>", str(f["n"]), _m(f["sum"]), _m(f["median"]), str(f["heavy"]),
+                     str(f["tried"]), str(f["second"]), " · ".join(f"{_dd(d)}: {n}" for d, n in f["prev"].items()), esc(", ".join(f"{p} {n}" for p, n in f["places"]))])
+        bought = [[esc(c["place"]), esc(c["lane"]), esc(c["run"]), esc(c["car"]) + _chain(c), f"{(c['miles'] or 0):,.0f}", f"<span class=m>{esc(c['vin'])}</span>",
+                   f"<b>{_m(c['price'])}</b>", esc(c["under"]) + (f" {_m(c['underbid'])}" if c["underbid"] else ""), _m(c["kbb"] or c["kbb_est"]), _m(c["ceiling"]),
+                   f"<span class=m>{esc(c['notes'][:90])}</span>"] for c in f["cars"]]
+        lost = [[esc(c["place"]), esc(c["lane"]), esc(c["run"]), esc(c["car"]) + _chain(c), _m(c["their"]), _m(c["price"]), esc(c["buyer"])] for c in f["lost"]]
+        hist = [[_dd(c["date"]), esc(c["place"]), esc(c["lane"]), esc(c["run"]), esc(c["car"]), f"{(c['miles'] or 0):,.0f}", f"<span class=m>{esc(c['vin'])}</span>",
+                 _m(c["price"]), esc(c["under"])] for c in f["history"]]
+        if not (bought or lost or hist):
+            continue
+        head = ["Аукцион", "Линия", "Лот", "Машина (нажмите — кто торговался)", "Пробег", "VIN", "Цена", "2-й участник", "KBB", "Наш потолок", "Замечания"]
+        blocks.append(f"""<h3 id='d-{re.sub(r'[^A-Za-z0-9]+', '-', f['dealer'])}'>{esc(f['dealer'])}: купил {f['n']}{' — ' + esc(', '.join(f['names'])) if f['names'] else ''}</h3>
+{_table(head, bought, 'сегодня ничего не купил')}
+{f"<details><summary>Ставил, но не купил ({len(lost)})</summary>" + _table(['Аукцион', 'Линия', 'Лот', 'Машина', 'Его ставка', 'Ушла за', 'Купил'], lost) + "</details>" if lost else ""}
+{f"<details><summary>Покупки за прошлые дни ({len(hist)})</summary>" + _table(['День', 'Аукцион', 'Линия', 'Лот', 'Машина', 'Пробег', 'VIN', 'Цена', '2-й'], hist) + "</details>" if hist else ""}""")
     parts.append(f"""<div class=card><h2>Друзья — дилеры, за которыми следим</h2>
-{_table(['Дилер', 'Купил', 'Сумма', 'Медиана', 'С тяжёлыми замечаниями', 'Ставил (лотов)', 'Вторым', 'Купил в прошлые такие дни', 'Где купил'], rows, 'сегодня не торговались')}
-<details><summary>Что купили ({len(cars)})</summary>{_table(['Дилер', 'Машина', 'Цена', 'KBB', 'Наш потолок', '2-й', 'Замечания'], cars)}</details></div>""")
+{_table(['Дилер (нажмите — его машины)', 'Купил', 'Сумма', 'Медиана', 'С тяжёлыми замечаниями', 'Ставил (лотов)', 'Вторым', 'Купил в прошлые такие дни', 'Где купил'], rows, 'сегодня не торговались')}
+{''.join(blocks)}</div>""")
     # возможности
     rows = [[_car_cell(r), _m(r["price"]), _m(r["ceiling"]), _m(r["margin"]), _m(r["kbb"] or r["kbb_est"]), esc(r["buyer"]),
              esc(r["verdict"]), f"<span class=m>{esc(r['notes'][:70])}</span>"] for r in rep["below"][:40]]
@@ -585,9 +618,20 @@ def xlsx(rep: dict) -> bytes:
                [", ".join(f"{p} {n}" for p, n in x["places"]), ", ".join(x["names"])] for x in f],
               [22, 7, 11, 9, 11, 9, 9, 9] + [9] * len(prev) + [36, 36], money_cols=(3, 4), pct_cols=(8,))
         cars = [(x["dealer"], c) for x in f for c in x["cars"]]
-        sheet("Друзья (машины)", ["Дилер", "Площадка", "Лот", "Машина", "Пробег", "Цена", "KBB (≈)", "Наш потолок", "2-й участник", "Его ставка", "Замечания", "VIN"],
-              [[d, c["place"], c["lot"], c["car"], c["miles"], c["price"], c["kbb"] or c["kbb_est"], c["ceiling"], c["under"], c["underbid"], c["notes"], c["vin"]]
-               for d, c in cars], [20, 10, 7, 32, 9, 9, 10, 10, 24, 9, 40, 19], money_cols=(6, 7, 8, 10), chains=[c for _, c in cars])
+        sheet("Друзья — что купили", ["Дилер", "Как записан", "День", "Аукцион", "Линия", "Лот", "Машина", "Пробег", "VIN", "Цена", "2-й участник", "Его ставка",
+                                     "Дилеров", "KBB (≈)", "Наш потолок", "Замечания"],
+              [[d, c["buyer"], c["date"], c["place"], c["lane"], c["run"], c["car"], c["miles"], c["vin"], c["price"], c["under"], c["underbid"], c["dealers"],
+                c["kbb"] or c["kbb_est"], c["ceiling"], c["notes"]] for d, c in cars],
+              [20, 24, 11, 10, 6, 6, 32, 9, 19, 9, 24, 9, 8, 10, 10, 40], money_cols=(10, 12, 14, 15), chains=[c for _, c in cars])
+        lost = [(x["dealer"], c) for x in f for c in x["lost"]]
+        sheet("Друзья — где ставили", ["Дилер", "Аукцион", "Линия", "Лот", "Машина", "Пробег", "VIN", "Его ставка", "Ушла за", "Купил", "Наш потолок", "Замечания"],
+              [[d, c["place"], c["lane"], c["run"], c["car"], c["miles"], c["vin"], c["their"], c["price"], c["buyer"], c["ceiling"], c["notes"]] for d, c in lost],
+              [20, 10, 6, 6, 32, 9, 19, 10, 9, 24, 10, 40], money_cols=(8, 9, 11), chains=[c for _, c in lost])
+        hist = [(x["dealer"], c) for x in f for c in x["history"]]
+        sheet("Друзья — прошлые дни", ["Дилер", "Как записан", "День", "Аукцион", "Линия", "Лот", "Машина", "Пробег", "VIN", "Цена", "2-й участник", "Его ставка", "Дилеров"],
+              [[d, c["buyer"], c["date"], c["place"], c["lane"], c["run"], c["car"], c["miles"], c["vin"], c["price"], c["under"], c["underbid"], c["dealers"]]
+               for d, c in sorted(hist, key=lambda dc: (dc[0], dc[1]["date"]), reverse=False)],
+              [20, 24, 11, 10, 6, 6, 32, 9, 19, 9, 24, 9, 8], money_cols=(10, 12))
         b = rep["below"]
         sheet("Не дороже потолка", ["Площадка", "Лот", "Машина", "Пробег", "Ушла за", "Потолок", "Запас", "KBB (≈)", "Средняя покупка", "Купил", "Вердикт", "Замечания", "VIN"],
               [[r["place"], r["lot"], r["car"], r["miles"], r["price"], r["ceiling"], r["margin"], r["kbb"] or r["kbb_est"], r["market"], r["buyer"], r["verdict"],

@@ -68,7 +68,7 @@ class DayReviewTest(unittest.TestCase):
         self.history = {"k1": {"vin": "1HGCR2F70FA000005", "date": "2026-11-30", "outcome": "Sold", "price": "7400", "buyer": "AUTO EMPIRE"}}
         self.carfax = {"1HGCR2F70FA000005": {"summary": {"owners": 1, "accidents": 0}},
                        "2HGFC2F50GH000002": {"summary": {"owners": 3, "accidents": 1}}}
-        self.dealers = ["WILLYS AUTO", "MY CAR INC", "QUADRUM AUTO GROUP", "AUTO EMPIRE"] + list(day_review.EXTRA_DEALERS)
+        self.dealers = ["WILLYS AUTO", "MY CAR INC", "QUADRUM AUTO GROUP", "AUTO EMPIRE", "ZEE MOTORS"] + list(day_review.EXTRA_DEALERS)   # ZEE — дважды
 
     def test_files_and_ladder(self) -> None:
         found = day_review.files([self.dl])
@@ -97,6 +97,14 @@ class DayReviewTest(unittest.TestCase):
         self.assertEqual(friends["MY CAR INC"]["prev"], {"2026-12-14": 1})                      # MY CAR CORP — тот же дилер
         self.assertEqual(friends["ZEE MOTORS"]["second"], 1)
         self.assertEqual(friends["QUADRUM AUTO GROUP"]["heavy"], 1)
+        # 21.12: у каждого друга — машины с линией, лотом и VIN; где ставил и проиграл; покупки за прошлые дни
+        willys = friends["WILLYS AUTO"]["cars"][0]
+        self.assertEqual((willys["place"], willys["lane"], willys["run"], willys["vin"], willys["price"]), ("Murrieta", "A", "1", "2HGFC2F50GH000002", 7000))
+        self.assertEqual([(c["vin"], c["their"], c["buyer"]) for c in friends["ZEE MOTORS"]["lost"]], [("4T1BF1FK0DU000004", 6000, "QUADRUM AUTO GROUP")])
+        old = friends["MY CAR INC"]["history"]
+        self.assertEqual([(c["date"], c["buyer"], c["lane"], c["run"], c["vin"], c["price"]) for c in old],
+                         [("2026-12-14", "MY CAR CORP", "A", "1", "2HGFB2F50FH000001", 6000)])
+        self.assertEqual(len([f for f in rep["friends"] if f["dealer"] == "MY CAR INC"]), 1)
         self.assertEqual([r["vin"] for r in rep["below"]][:2], ["2T1BURHE0EC000003", "2HGFC2F50GH000002"])   # чистые — сверху
         self.assertEqual(rep["returned"][0]["first_buyer"], "AUTO EMPIRE")
         self.assertAlmostEqual(rep["returned"][0]["change"], 8000 / 7400 - 1)
@@ -107,11 +115,14 @@ class DayReviewTest(unittest.TestCase):
         self.assertEqual(rep["major"]["n"], 1)
         self.assertEqual(rep["trend"][-1]["day"], "2026-12-21")
         page = day_review.page(rep)
-        for part in ("Торги 21.12 (пн)", "Ваши ставки", "кто торговался", "WILLYS AUTO", "Carfax: 1 владелец и 0 ДТП", "⬇ Excel", "Недельные тренды"):
+        for part in ("Торги 21.12 (пн)", "Ваши ставки", "кто торговался", "WILLYS AUTO", "Carfax: 1 владелец и 0 ДТП", "⬇ Excel", "Недельные тренды",
+                     "WILLYS AUTO: купил 1", "2HGFC2F50GH000002", "Ставил, но не купил", "Покупки за прошлые дни"):
             self.assertIn(part, page)
         from openpyxl import load_workbook
         book = load_workbook(io.BytesIO(day_review.xlsx(rep)))
         self.assertIn("Ваши ставки", book.sheetnames)
+        for name in ("Друзья — что купили", "Друзья — где ставили", "Друзья — прошлые дни"):
+            self.assertIn(name, book.sheetnames)
         ws = book["Ваши ставки"]
         head = [c.value for c in ws[1]]
         self.assertEqual(head[-2:], ["Кто торговался (макс. ставка)", "Цепочка ставок"])
