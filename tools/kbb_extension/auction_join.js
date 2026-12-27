@@ -80,6 +80,11 @@ function joinFail(state, step, note, html) {
 /* Старт: отдельное окно на переднем плане (фоновые вкладки Chrome притормаживает), всплывающие окна CarMax
    разрешены — «Join Auction» открывает Velocicast новым окном. */
 function joinRun(manual) {
+  /* 27.12: нет доступа к CarMax — сама по понедельникам не открывает; «▶ Запустить сейчас» — пробует и снимает замок. */
+  cmGateAllow(!!manual, function (ok) { if (ok) { joinRunNow(manual); } });
+}
+
+function joinRunNow(manual) {
   joinGet(function (state) {
     var now = new Date();
     if (!manual && !joinDue(now, state)) { return; }

@@ -31,7 +31,9 @@ function photoFinish(state, extra) {
   photoReport(state, extra);
   photoJob = null;
   photoSave();
-  if (state !== 'blocked') { chrome.tabs.remove(j.tab, function () { void chrome.runtime.lastError; }); }
+  /* 27.12: CarMax не пустил — замок на все задачи CarMax (сами больше не пробуют), вкладку закрываем: в окне программы — плашка. */
+  if (state === 'blocked') { cmGateBlock('фото', { why: (extra && extra.error) || 'карточки лотов не открылись', url: (extra && extra.url) || '', title: (extra && extra.title) || '' }); }
+  chrome.tabs.remove(j.tab, function () { void chrome.runtime.lastError; });
 }
 
 function photoNext() {
@@ -89,6 +91,15 @@ function photosStart(tabId, why) {
     return 'busy';
   }
   photoStarting = Date.now();
+  /* 27.12: нет доступа к CarMax — «авто» и «после автосбора» не пробуют; кнопка (окно, телефон) пробует и снимает замок. */
+  cmGateAllow(why === 'кнопка' || why === 'с телефона', function (ok) {
+    if (!ok) { photoStarting = 0; if (tabId) { chrome.tabs.remove(tabId, function () { void chrome.runtime.lastError; }); } return; }
+    photosGo(tabId, why);
+  });
+  return 'started';
+}
+
+function photosGo(tabId, why) {
   fetch(PHOTO_APP + '/api/photos_needed', { cache: 'no-store' })
     .then(function (r) { return r.json(); })
     .then(function (a) {
@@ -114,7 +125,6 @@ function photosStart(tabId, why) {
       });
     })
     .catch(function () { photoStarting = 0; photoReport('error', { note: 'программа не отвечает' }); });
-  return 'started';
 }
 
 /* Фон проснулся заново посреди проверки (Chrome его усыплял) — продолжаем с той же карточки. */

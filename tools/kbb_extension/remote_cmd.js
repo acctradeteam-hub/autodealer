@@ -14,7 +14,7 @@ async function rcStatus() {
   if (typeof joinNext === 'function') { var n = joinNext(new Date()); join.next = n ? n.getTime() : 0; }
   return {
     version: chrome.runtime.getManifest().version,
-    auto: { state: await rcGet('auto-state'), busy: typeof autoBusy !== 'undefined' && autoBusy, places: typeof AUTO_PLACES !== 'undefined' ? AUTO_PLACES : {} },
+    auto: { state: await rcGet('auto-state'), busy: typeof autoBusy !== 'undefined' && autoBusy, places: typeof AUTO_PLACES !== 'undefined' ? AUTO_PLACES : {}, gate: await rcGet('cm-gate') },
     join: { state: join },
     kbbweek: await rcGet('kbbweek-state')
   };
@@ -27,6 +27,7 @@ function rcRun(cmd) {
   else if (cmd.type === 'notes-bg' && typeof notesBgStart === 'function') { notesBgStart('с телефона'); }
   else if (cmd.type === 'carfax-order' && typeof laCarfaxOrder === 'function') { laCarfaxOrder(cmd.vin); }
   else if (cmd.type === 'join-run' && typeof joinRun === 'function') { joinRun(true); }
+  else if (cmd.type === 'cm-retry' && typeof cmGateClear === 'function') { cmGateClear(); }   // 27.12: снять замок CarMax
   else if (cmd.type === 'join-enable' && typeof joinGet === 'function') { joinGet(function (state) { state.enabled = !!cmd.on; joinPut(state); }); }
   else if (cmd.type === 'open-bg' && RC_OPEN.test(cmd.url || '')) {
     /* KBB-автопилот для выбранных машин, «Владельцы» (AutoCheck): вкладка в фоне, как из окна на Mac. */

@@ -76,6 +76,7 @@ function notesResult(res) {
   notesSave();
   if (j.misses >= 3 && j.written + j.same === 0) {          // с самого начала ни одна карточка не открылась — вход на CarMax
     notesFinish('blocked', { url: res.url || '', title: res.title || '', why: res.why || '' });
+    cmGateBlock('заметки', { why: res.why || 'карточки лотов не открылись', url: res.url || '', title: res.title || '' });   // 27.12: больше сами не пробуем
     return;
   }
   setTimeout(notesNext, Math.max(500, (j.gap || 2) * 1000));
@@ -85,6 +86,15 @@ function notesResult(res) {
 function notesBgStart(why) {
   if ((notesJob && Date.now() - notesJob.started < 60 * 60000) || Date.now() - notesStarting < 30000) { return 'busy'; }
   notesStarting = Date.now();
+  /* 27.12: нет доступа к CarMax — «сам» не пробует; кнопка (окно, телефон) пробует и снимает замок. */
+  cmGateAllow(why !== 'сам', function (ok) {
+    if (!ok) { notesStarting = 0; return; }
+    notesBgGo(why);
+  });
+  return 'started';
+}
+
+function notesBgGo(why) {
   fetch(NOTES_APP + '/api/notes_queue', { cache: 'no-store' })
     .then(function (r) { return r.json(); })
     .then(function (a) {
@@ -107,7 +117,6 @@ function notesBgStart(why) {
       });
     })
     .catch(function () { notesStarting = 0; notesReport('error', { note: 'программа не отвечает' }); });
-  return 'started';
 }
 
 /* Фон проснулся заново посреди записи (Chrome его усыплял) — продолжаем с той же машины. */

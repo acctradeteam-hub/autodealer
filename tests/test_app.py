@@ -2984,6 +2984,93 @@ class AuctionRecorderTest(unittest.TestCase):
             self.assertIn("bid", (ext / name).read_text(encoding="utf-8").split("NEVER = ")[1].split(";")[0])
 
 
+class CarmaxGateTest(unittest.TestCase):
+    """27.12: нет доступа к CarMax — после первой неудачи фоновые задачи (автосбор, заметки, фото, запись торгов) больше сами
+    не ходят на CarMax; в окне — плашка «🔒 Нет доступа к CarMax» и «🔄 Попробовать снова»; кнопки задач снимают замок."""
+
+    def test_gate_in_extension(self) -> None:
+        import shutil
+        import subprocess
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("нет node")
+        ext = ROOT / "tools" / "kbb_extension"
+        mock = """
+var store={}, calls=[], windows=0;
+var noop={addListener(){}};
+var chrome={storage:{local:{get(k,cb){cb({[k]:store[k]})},set(o,cb){Object.assign(store,o);cb&&cb()},remove(k,cb){delete store[k];cb&&cb()}},
+                     session:{get(k,cb){cb({})},set(){}}},
+  alarms:{get(){},create(){},onAlarm:noop},runtime:{onMessage:noop,onStartup:noop,getPlatformInfo(){},lastError:null},
+  tabs:{onUpdated:noop,onCreated:noop,onRemoved:noop,create(o,cb){cb({id:1})},remove(){},update(){}},
+  windows:{create(o,cb){windows++;chrome.runtime.lastError={message:'test'};cb(null);chrome.runtime.lastError=null},remove(){}},
+  scripting:{executeScript(){}},downloads:{onChanged:noop},contentSettings:{popups:{set(){}}}};
+function fetch(url,opt){calls.push([url,opt&&opt.body||'']);return Promise.resolve({json:()=>Promise.resolve({cars:[],cfg:{}})})}
+"""
+        code = mock + "".join((ext / f).read_text(encoding="utf-8") for f in ("carmax_gate.js", "auto_collect.js", "notes_bg.js", "photo_check.js")) + """
+(async()=>{
+ const out={};
+ out.free=await new Promise(r=>cmGateAllow(false,r));
+ cmGateBlock('автосбор',{why:'войдите на carmaxauctions.com в Chrome',url:'https://www.carmaxauctions.com/login'});
+ await new Promise(r=>setTimeout(r,10));
+ out.blocked=!!store['cm-gate']; out.reported=calls.some(c=>c[0].endsWith('/api/carmax_access')&&c[1].includes('"blocked":true'));
+ calls.length=0; windows=0;
+ out.autoSelf=await autoRun(false); out.windowsSelf=windows;
+ notesBgStart('сам'); photosStart(null,'авто'); photosStart(null,'после автосбора');
+ await new Promise(r=>setTimeout(r,10));
+ out.selfCalls=calls.length; out.stillBlocked=!!store['cm-gate'];
+ notesStarting=0; photoStarting=0;
+ notesBgStart('кнопка'); await new Promise(r=>setTimeout(r,10));
+ out.buttonCleared=!store['cm-gate']; out.buttonQueue=calls.some(c=>c[0].endsWith('/api/notes_queue'));
+ out.unblockReported=calls.some(c=>c[0].endsWith('/api/carmax_access')&&c[1].includes('"blocked":false'));
+ out.denied=CM_GATE_DENIED.test("Access Denied — You don't have permission to access this server");
+ out.normal=CM_GATE_DENIED.test('Search results · 312 vehicles · Sign out · My account');
+ console.log(JSON.stringify(out));
+})();"""
+        with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8") as handle:
+            handle.write(code)
+        result = subprocess.run([node, handle.name], capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = json.loads(result.stdout.strip().splitlines()[-1])
+        self.assertEqual(out, {"free": True, "blocked": True, "reported": True, "autoSelf": False, "windowsSelf": 0, "selfCalls": 0, "stillBlocked": True,
+                               "buttonCleared": True, "buttonQueue": True, "unblockReported": True, "denied": True, "normal": False})
+        bg = (ext / "background.js").read_text(encoding="utf-8")
+        self.assertLess(bg.index("'carmax_gate.js'"), bg.index("'auto_collect.js'"))          # замок — до задач
+        self.assertIn("cmGateAllow(!!manual", (ext / "auction_join.js").read_text(encoding="utf-8"))
+        self.assertIn("cm-retry", (ext / "remote_cmd.js").read_text(encoding="utf-8"))
+
+    def test_window_banner(self) -> None:
+        tmp, old = Path(tempfile.mkdtemp()), app.CARMAX_ACCESS_PATH
+        app.CARMAX_ACCESS_PATH = Path(tempfile.mkdtemp()) / "carmax_access.json"
+        self.addCleanup(setattr, app, "CARMAX_ACCESS_PATH", old)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), app.make_handler([tmp], COSTS, app.PageCache()))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+
+        def post(body: dict, la: bool = True) -> dict:
+            req = urllib.request.Request(base + "/api/carmax_access", data=json.dumps(body).encode(),
+                                         headers={"Content-Type": "application/json", **({"X-LA": "1"} if la else {})})
+            with urllib.request.urlopen(req) as r:
+                return json.loads(r.read())
+        try:
+            with self.assertRaises(urllib.error.HTTPError):
+                post({"blocked": True, "job": "автосбор"}, la=False)                             # только расширение
+            self.assertTrue(post({"blocked": True, "at": 1797000000000, "job": "автосбор", "why": "войдите на carmaxauctions.com"})["blocked"])
+            with urllib.request.urlopen(base + "/api/rows?passed=1") as r:
+                acc = json.loads(r.read())["carmax_access"]
+            self.assertEqual((acc["blocked"], acc["job"]), (True, "автосбор"))
+            self.assertTrue(app.load_carmax_access())                                              # плашка остаётся после перезапуска
+            with urllib.request.urlopen(base + "/") as r:
+                page = r.read().decode("utf-8")
+            for part in ("function cmAccessBanner(d)", "Нет доступа к CarMax", "🔄 Попробовать снова", "cmAccessBanner(d)+dayReviewBanner(d)", "'cm-retry'"):
+                self.assertIn(part, page)
+            self.assertFalse(post({"blocked": False})["blocked"])
+            with urllib.request.urlopen(base + "/api/rows?passed=1") as r:
+                self.assertEqual(json.loads(r.read())["carmax_access"], {})
+        finally:
+            server.shutdown()
+        self.assertIn("cm-retry", __import__("lot_analyzer.remote", fromlist=["COMMANDS"]).COMMANDS)
+
+
 class KbbWeekTest(unittest.TestCase):
     """«KBB на неделю» (расширение 2.23, чт 18:00 → пт 9:00): кандидаты, пачки, попытки, ход для окна."""
 

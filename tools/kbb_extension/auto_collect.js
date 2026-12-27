@@ -126,17 +126,27 @@ function autoOne(place, focused) {
       var started = false;
       listener = function (id, info, tab) {
         if (id !== tabId || info.status !== 'complete' || started) { return; }
-        if (!/^https:\/\/www\.carmaxauctions\.com\/search/.test(tab.url || '')) { chrome.tabs.onUpdated.removeListener(listener); finish({ status: 'login', note: 'войдите на carmaxauctions.com в Chrome' }); return; }
+        if (!/^https:\/\/www\.carmaxauctions\.com\/search/.test(tab.url || '')) { chrome.tabs.onUpdated.removeListener(listener); finish({ status: 'login', note: 'войдите на carmaxauctions.com в Chrome', url: tab.url || '', title: tab.title || '' }); return; }
         started = true;
         chrome.tabs.onUpdated.removeListener(listener);
         setTimeout(function () {                       // сайт дорисовывает список после загрузки
+          /* 27.12: CarMax вместо поиска показал «нет доступа» (Access denied, аккаунт закрыт, войдите) — сразу стоп. */
           chrome.scripting.executeScript({ target: { tabId: tabId }, func: function () {
-            window.laAutoSave = function (name, html, diag, total) {
-              chrome.runtime.sendMessage({ type: 'auto-page', name: name, html: html, diag: diag, total: total });
-            };
-          } }, function () {
-            if (chrome.runtime.lastError) { finish({ status: 'error', note: 'нет доступа к странице CarMax' }); return; }
-            chrome.scripting.executeScript({ target: { tabId: tabId }, files: ['save_page.js'] }, function () { void chrome.runtime.lastError; });
+            return { title: document.title || '', text: (document.body ? document.body.innerText : '').slice(0, 3000) };
+          } }, function (res) {
+            var page = (!chrome.runtime.lastError && res && res[0] && res[0].result) || { title: '', text: '' };
+            if (CM_GATE_DENIED.test(page.title + ' ' + page.text)) {
+              finish({ status: 'noaccess', note: 'CarMax: ' + (page.title || page.text.slice(0, 120)), url: tab.url || '', title: page.title });
+              return;
+            }
+            chrome.scripting.executeScript({ target: { tabId: tabId }, func: function () {
+              window.laAutoSave = function (name, html, diag, total) {
+                chrome.runtime.sendMessage({ type: 'auto-page', name: name, html: html, diag: diag, total: total });
+              };
+            } }, function () {
+              if (chrome.runtime.lastError) { finish({ status: 'noaccess', note: 'нет доступа к странице CarMax', url: tab.url || '' }); return; }
+              chrome.scripting.executeScript({ target: { tabId: tabId }, files: ['save_page.js'] }, function () { void chrome.runtime.lastError; });
+            });
           });
         }, 6000);
       };
@@ -148,6 +158,12 @@ function autoOne(place, focused) {
 /* Собрать то, что пора: все площадки открытых окон сбора, кроме уже собранных (и пустых / неполных — не чаще раза в 3 часа).
    force — кнопка окна программы «Собрать …»: ближайшие торги, даже если окно сбора ещё не открыто; only — 'mon' / 'tue' (иначе оба дня). */
 function autoRun(force, only) {
+  if (autoBusy) { return Promise.resolve(false); }
+  /* 27.12: нет доступа к CarMax — сами больше не пробуем (кнопка «Собрать» в окне — пробует и снимает замок). */
+  return new Promise(function (resolve) { cmGateAllow(!!force, function (ok) { resolve(ok ? autoRunNow(force, only) : false); }); });
+}
+
+function autoRunNow(force, only) {
   if (autoBusy) { return Promise.resolve(false); }
   var now = new Date(), targets = autoTargets(now);
   if (force) {                                                     // ближайшие понедельник и вторник
@@ -181,7 +197,11 @@ function autoRun(force, only) {
           if (res.status === 'ok') { collected = true; }
           state.last = { at: Date.now(), place: place, sale: sale };
           autoSave(state);
-          if (res.status === 'login') { noLogin = true; break; }
+          if (res.status === 'login' || res.status === 'noaccess') {   // первая же неудача входа — замок на все задачи CarMax
+            noLogin = true;
+            cmGateBlock('автосбор', { why: res.note, url: res.url, title: res.title });
+            break;
+          }
         }
       }
       autoSave(state);
@@ -201,7 +221,7 @@ function autoPhotos() {
 
 chrome.runtime.onMessage.addListener(function (msg, sender, reply) {
   if (msg && msg.type === 'auto-page' && sender.tab && autoWaiting[sender.tab.id]) { autoWaiting[sender.tab.id](msg); return false; }
-  if (msg && msg.type === 'auto-status') { autoState(function (state) { reply({ state: state, busy: autoBusy, places: AUTO_PLACES }); }); return true; }
+  if (msg && msg.type === 'auto-status') { autoState(function (state) { cmGateGet(function (gate) { reply({ state: state, busy: autoBusy, places: AUTO_PLACES, gate: gate }); }); }); return true; }
   if (msg && msg.type === 'auto-run') { var busy = autoBusy; autoRun(true, msg.which === 'mon' || msg.which === 'tue' ? msg.which : ''); reply({ started: !busy }); return false; }
   return false;
 });
